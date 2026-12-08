@@ -19,7 +19,10 @@ use zeroize::Zeroize;
 
 use crate::{
     domain::Domain,
-    kem::Kem,
+    kem::{
+        DeterministicKem,
+        Kem,
+    },
 };
 
 /// Toy KEM: XORs a random 32-byte epk against the peer's 32-byte key.
@@ -89,6 +92,14 @@ impl Kem for MockKem {
 
     fn encode_pk(pk: &Self::PublicKey) -> Self::EncodedPk {
         *pk
+    }
+}
+
+impl DeterministicKem for MockKem {
+    fn generate_sk(rng: &mut impl CryptoRng) -> Self::SecretKey {
+        let mut sk = [0u8; 32];
+        rng.fill_bytes(&mut sk);
+        sk
     }
 }
 
@@ -164,4 +175,31 @@ pub fn conformance_derive_pk_agrees<K: Kem>(pk: &K::PublicKey, sk: &K::SecretKey
         "derive_pk must reproduce the public key belonging to sk"
     );
     assert_eq!(K::encode_pk(pk).as_ref().len(), K::ENCODED_PK_LEN);
+}
+
+/// Asserts that [`DeterministicKem::encap_multi`] gives the encoded public
+/// key of `esk`, no secret for an empty slot, and for each reader the secret
+/// that reader's own [`Kem::decap`] recovers from that key.
+pub fn conformance_encap_multi_agrees<K: DeterministicKem>(
+    esk: &K::SecretKey,
+    readers: [&K::SecretKey; 2],
+) {
+    let pks = readers.map(K::derive_pk);
+    let (epk, shared) = K::encap_multi(esk, &[Some(&pks[0]), None, Some(&pks[1])]);
+    assert_eq!(
+        epk.as_ref(),
+        K::encode_pk(&K::derive_pk(esk)).as_ref(),
+        "encap_multi must return the public key of esk"
+    );
+    assert!(
+        shared[1].is_none(),
+        "an empty slot must get no shared secret"
+    );
+    for (sk, secret) in readers.into_iter().zip([&shared[0], &shared[2]]) {
+        let expected = K::decap(sk, epk.as_ref()).expect("a reader must decap the epk");
+        let secret = secret
+            .as_ref()
+            .expect("a present reader must get a shared secret");
+        assert_eq!(secret.as_ref(), expected.as_ref());
+    }
 }

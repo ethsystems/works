@@ -85,14 +85,11 @@ proptest! {
 
 #[cfg(feature = "k256")]
 mod k256_roundtrip {
-    use k256::{
-        SecretKey,
-        elliptic_curve::Generate,
-    };
     use proptest::prelude::*;
     use rand_chacha::ChaCha20Rng;
     use rand_core::SeedableRng;
     use sealring::{
+        DeterministicKem,
         K256,
         Recipient,
         SealedNote,
@@ -109,7 +106,7 @@ mod k256_roundtrip {
             aad in prop::collection::vec(any::<u8>(), 0..64),
         ) {
             let mut rng = ChaCha20Rng::seed_from_u64(seed);
-            let me = Recipient::<K256>::new(SecretKey::generate_from_rng(&mut rng));
+            let me = Recipient::<K256>::new(K256::generate_sk(&mut rng));
 
             let envelope =
                 seal::<K256, TestDomain>(me.public_key(), &note, &aad, &mut rng).unwrap();
@@ -125,7 +122,7 @@ mod k256_roundtrip {
             flip_index in any::<usize>(),
         ) {
             let mut rng = ChaCha20Rng::seed_from_u64(seed);
-            let me = Recipient::<K256>::new(SecretKey::generate_from_rng(&mut rng));
+            let me = Recipient::<K256>::new(K256::generate_sk(&mut rng));
 
             let envelope =
                 seal::<K256, TestDomain>(me.public_key(), &note, &aad, &mut rng).unwrap();
@@ -146,8 +143,8 @@ mod k256_roundtrip {
             aad in prop::collection::vec(any::<u8>(), 0..64),
         ) {
             let mut rng = ChaCha20Rng::seed_from_u64(seed);
-            let stranger = Recipient::<K256>::new(SecretKey::generate_from_rng(&mut rng));
-            let me = Recipient::<K256>::new(SecretKey::generate_from_rng(&mut rng));
+            let stranger = Recipient::<K256>::new(K256::generate_sk(&mut rng));
+            let me = Recipient::<K256>::new(K256::generate_sk(&mut rng));
 
             let envelope =
                 seal::<K256, TestDomain>(stranger.public_key(), &note, &aad, &mut rng)

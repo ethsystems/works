@@ -27,6 +27,7 @@ use crate::{
     recipient::Recipient,
     seal::{
         INFO_FIXED_LEN,
+        SALT,
         cipher_from,
         expand,
         suite_asserts,
@@ -315,7 +316,7 @@ fn process_envelope<K: Kem, D: Domain, B: AsRef<[u8]>>(
         pk_r,
     );
 
-    let derived = expand(shared, info);
+    let derived = expand(SALT, shared, info);
 
     let commit_matches: bool = derived
         .commit

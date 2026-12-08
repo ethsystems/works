@@ -24,6 +24,7 @@ mod domain;
 mod envelope;
 mod error;
 mod kem;
+mod multi;
 mod recipient;
 mod scan;
 mod seal;
@@ -45,7 +46,18 @@ pub use error::{
     ParseError,
     SealError,
 };
-pub use kem::Kem;
+pub use kem::{
+    DeterministicKem,
+    Kem,
+};
+pub use multi::{
+    MAX_SLOTS,
+    MultiSealedNote,
+    SLOT_LEN,
+    dummy_multi,
+    open_slot,
+    seal_multi,
+};
 pub use recipient::Recipient;
 pub use scan::{
     SCAN_CHUNK,

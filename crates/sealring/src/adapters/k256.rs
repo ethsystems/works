@@ -1,12 +1,25 @@
-use k256::elliptic_curve::{
-    BatchNormalize,
-    Generate,
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
+#[cfg(feature = "std")]
+use std::vec::Vec;
+
+use k256::{
+    AffinePoint,
+    ProjectivePoint,
+    elliptic_curve::{
+        BatchNormalize,
+        point::AffineCoordinates,
+        sec1::ToEncodedPoint,
+    },
 };
 use rand_core::CryptoRng;
 use zeroize::Zeroize;
 
 use crate::{
-    kem::Kem,
+    kem::{
+        DeterministicKem,
+        Kem,
+    },
     scan::SCAN_CHUNK,
 };
 
@@ -53,18 +66,16 @@ impl Kem for K256 {
         rng: &mut impl CryptoRng,
         to: &Self::PublicKey,
     ) -> (Self::Epk, Self::SharedSecret) {
-        let esk = k256::ecdh::EphemeralSecret::generate_from_rng(rng);
+        let esk = Self::generate_sk(rng);
         let epk = Self::encode_pk(&esk.public_key());
-        let shared = esk.diffie_hellman(to);
-        let bytes: &[u8; 32] = shared.raw_secret_bytes().as_ref();
-        (epk, K256SharedSecret(*bytes))
+        let shared = k256::ecdh::diffie_hellman(esk.to_nonzero_scalar(), to.as_affine());
+        (epk, K256SharedSecret((*shared.raw_secret_bytes()).into()))
     }
 
     fn decap(sk: &Self::SecretKey, epk: &[u8]) -> Option<Self::SharedSecret> {
         let pk = k256::PublicKey::from_sec1_bytes(epk).ok()?;
         let shared = k256::ecdh::diffie_hellman(sk.to_nonzero_scalar(), pk.as_affine());
-        let bytes: &[u8; 32] = shared.raw_secret_bytes().as_ref();
-        Some(K256SharedSecret(*bytes))
+        Some(K256SharedSecret((*shared.raw_secret_bytes()).into()))
     }
 
     fn derive_pk(sk: &Self::SecretKey) -> Self::PublicKey {
@@ -86,7 +97,7 @@ impl Kem for K256 {
         let scalar = sk.to_nonzero_scalar();
         for (epks, out) in epks.chunks(SCAN_CHUNK).zip(out.chunks_mut(SCAN_CHUNK)) {
             let mut indices = [0usize; SCAN_CHUNK];
-            let mut points = PointScratch([k256::ProjectivePoint::IDENTITY; SCAN_CHUNK]);
+            let mut points = PointScratch([ProjectivePoint::IDENTITY; SCAN_CHUNK]);
             let mut valid = 0usize;
 
             for (i, (epk, slot)) in epks.iter().zip(out.iter_mut()).enumerate() {
@@ -96,40 +107,91 @@ impl Kem for K256 {
                 };
                 indices[valid] = i;
                 points.0[valid] =
-                    k256::ProjectivePoint::from(*pk.as_affine()) * scalar.as_ref();
+                    ProjectivePoint::from(*pk.as_affine()) * scalar.as_ref();
                 valid += 1;
             }
 
             // One field inversion for the whole chunk instead of one per point.
-            let affines =
-                AffineScratch(k256::ProjectivePoint::batch_normalize(&points.0));
+            let affines = AffineScratch(ProjectivePoint::batch_normalize(&points.0));
             for (idx, affine) in indices[..valid].iter().zip(&affines.0[..valid]) {
-                let shared = k256::ecdh::SharedSecret::from(affine);
-                let bytes: &[u8; 32] = shared.raw_secret_bytes().as_ref();
-                out[*idx] = Some(K256SharedSecret(*bytes));
+                out[*idx] = Some(shared_from(affine));
             }
         }
     }
 }
 
-/// Chunk-local projective shared points, overwritten with the identity on
-/// drop.
-struct PointScratch([k256::ProjectivePoint; SCAN_CHUNK]);
+impl DeterministicKem for K256 {
+    fn generate_sk(rng: &mut impl CryptoRng) -> Self::SecretKey {
+        // k256's own sampler, fed from the caller's rng: 32 big-endian bytes,
+        // redrawn while zero or not below the group order.
+        let mut bytes = k256::FieldBytes::default();
+        let sk = loop {
+            rng.fill_bytes(&mut bytes);
+            if let Ok(sk) = k256::SecretKey::from_bytes(&bytes) {
+                break sk;
+            }
+        };
+        bytes.as_mut_slice().zeroize();
+        sk
+    }
 
-impl Drop for PointScratch {
-    fn drop(&mut self) {
-        self.0.fill(k256::ProjectivePoint::IDENTITY);
-        core::hint::black_box(&self.0);
+    fn encap_multi<const N: usize>(
+        esk: &Self::SecretKey,
+        recipients: &[Option<&Self::PublicKey>; N],
+    ) -> (Self::EncodedPk, [Option<Self::SharedSecret>; N]) {
+        let scalar = esk.to_nonzero_scalar();
+        // Point 0 is the ephemeral public key and the rest are the shared
+        // points, so one field inversion normalizes all of them.
+        let mut points = PointScratch(Vec::with_capacity(N + 1));
+        points.0.push(ProjectivePoint::GENERATOR * scalar.as_ref());
+        for pk in recipients.iter().flatten() {
+            points
+                .0
+                .push(ProjectivePoint::from(*pk.as_affine()) * scalar.as_ref());
+        }
+        let affines =
+            AffineScratch(ProjectivePoint::batch_normalize(points.0.as_slice()));
+
+        let mut epk = [0u8; K256_EPK_LEN];
+        epk.copy_from_slice(affines.0[0].to_encoded_point(true).as_bytes());
+        let mut shared_points = affines.0[1..].iter();
+        let shared = core::array::from_fn(|i| {
+            recipients[i].map(|_| {
+                shared_from(
+                    shared_points
+                        .next()
+                        .expect("one shared point per present recipient"),
+                )
+            })
+        });
+        (epk, shared)
     }
 }
 
-/// Chunk-local normalized shared points, overwritten with the identity on
-/// drop.
-struct AffineScratch([k256::AffinePoint; SCAN_CHUNK]);
+/// The ECDH output of a normalized shared point: its x-coordinate.
+fn shared_from(affine: &AffinePoint) -> K256SharedSecret {
+    let mut x = affine.x();
+    let shared = K256SharedSecret(x.into());
+    x.as_mut_slice().zeroize();
+    shared
+}
 
-impl Drop for AffineScratch {
+/// Projective shared points, overwritten with the identity on drop.
+struct PointScratch<S: AsMut<[ProjectivePoint]>>(S);
+
+impl<S: AsMut<[ProjectivePoint]>> Drop for PointScratch<S> {
     fn drop(&mut self) {
-        self.0.fill(k256::AffinePoint::IDENTITY);
-        core::hint::black_box(&self.0);
+        self.0.as_mut().fill(ProjectivePoint::IDENTITY);
+        core::hint::black_box(self.0.as_mut());
+    }
+}
+
+/// Normalized shared points, overwritten with the identity on drop.
+struct AffineScratch<S: AsMut<[AffinePoint]>>(S);
+
+impl<S: AsMut<[AffinePoint]>> Drop for AffineScratch<S> {
+    fn drop(&mut self) {
+        self.0.as_mut().fill(AffinePoint::IDENTITY);
+        core::hint::black_box(self.0.as_mut());
     }
 }

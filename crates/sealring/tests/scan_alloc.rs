@@ -103,17 +103,16 @@ fn scan_miss_path_allocates_nothing() {
 #[cfg(feature = "k256")]
 #[test]
 fn k256_scan_miss_path_allocates_nothing() {
-    use k256::{
-        SecretKey,
-        elliptic_curve::Generate,
+    use sealring::{
+        DeterministicKem,
+        K256,
     };
-    use sealring::K256;
 
     let aad = b"scan-alloc-k256-aad";
     let mut rng = ChaCha20Rng::seed_from_u64(77);
 
-    let recipient = Recipient::<K256>::new(SecretKey::generate_from_rng(&mut rng));
-    let stranger_pk = SecretKey::generate_from_rng(&mut rng).public_key();
+    let recipient = Recipient::<K256>::new(K256::generate_sk(&mut rng));
+    let stranger_pk = K256::generate_sk(&mut rng).public_key();
 
     let envelopes: Vec<_> = (0..200)
         .map(|i| {
