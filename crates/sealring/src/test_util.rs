@@ -95,7 +95,6 @@ impl Kem for MockKem {
     }
 }
 
-/// Toy domain: notes are raw bytes, tag `"sealring-test"`.
 impl DeterministicKem for MockKem {
     fn generate_sk(rng: &mut impl CryptoRng) -> Self::SecretKey {
         let mut sk = [0u8; 32];
@@ -104,6 +103,7 @@ impl DeterministicKem for MockKem {
     }
 }
 
+/// Toy domain: notes are raw bytes, tag `"sealring-test"`.
 pub struct TestDomain;
 
 impl Domain for TestDomain {
