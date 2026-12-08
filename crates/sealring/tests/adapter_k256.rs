@@ -65,7 +65,7 @@ fn seal_multi_open_slot_round_trips() {
     let envelope = seal_multi::<K256, TestDomain, 3>(
         &K256::generate_sk(&mut rng),
         &[7u8; 32],
-        &[[0u8; SLOT_LEN]; 3],
+        &[[0xF0u8; SLOT_LEN]; 3],
         &[
             Some(readers[0].public_key()),
             None,

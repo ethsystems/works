@@ -69,7 +69,7 @@ const SALT_PAYLOAD: &[u8] = b"sealring/v2/payload";
 /// A suite v2 envelope: one note sealed to a fixed number of reader slots.
 ///
 /// Wire format: `version (1) | kem_id (1) | slots (1) | epk (EPK_LEN) |
-/// slot_0 .. slot_{slots-1} (SLOT_LEN each) | ct`. Like
+/// slot_0 .. slot_{slots-1} (SLOT_LEN each) | payload_commit (32) | ct`. Like
 /// [`SealedNote`](crate::SealedNote), parsing checks structure only.
 pub struct MultiSealedNote<K, B> {
     bytes: B,
@@ -142,6 +142,15 @@ impl<K: Kem, B: AsRef<[u8]>> MultiSealedNote<K, B> {
         self.bytes.as_ref()[start..].first_chunk()
     }
 
+    /// The commit tag of the payload key, which every slot's content key
+    /// must reproduce.
+    pub fn payload_commit(&self) -> &[u8; COMMIT_LEN] {
+        let start = ct_start::<K>(self.slots()) - COMMIT_LEN;
+        self.bytes.as_ref()[start..]
+            .first_chunk()
+            .expect("parse validated the payload commit length")
+    }
+
     /// The payload ciphertext, AEAD tag included.
     pub fn ct(&self) -> &[u8] {
         &self.bytes.as_ref()[ct_start::<K>(self.slots())..]
@@ -163,7 +172,7 @@ impl<K, B: AsRef<[u8]>> fmt::Debug for MultiSealedNote<K, B> {
 
 /// Offset of the payload ciphertext in an envelope with `slots` slots.
 fn ct_start<K: Kem>(slots: u8) -> usize {
-    HEADER_LEN + K::EPK_LEN + usize::from(slots) * SLOT_LEN
+    HEADER_LEN + K::EPK_LEN + usize::from(slots) * SLOT_LEN + COMMIT_LEN
 }
 
 /// Concatenates `fields`, each behind a u16 big-endian length prefix.
@@ -191,9 +200,19 @@ fn kdf_info(fields: &[&[u8]]) -> Vec<u8> {
 /// the ephemeral key, and reader `i`'s public key, so a slot moved to another
 /// position or opened under another context does not open.
 ///
-/// Returns `Err(SealError)` when a recipient key gives no shared secret or
-/// an all-zero one, when `content_key` is all zero, when `context` is longer
-/// than `u16::MAX` bytes, or when the note fails to encode.
+/// The payload commit makes the content key committing: a sender cannot hand
+/// two readers different content keys that both open the payload.
+///
+/// # Security
+///
+/// `esk` and `content_key` must never repeat across envelopes. A repeated
+/// `esk` repeats every slot's key and nonce; repeating both repeats the
+/// payload's key and nonce. Never derive them from the note alone.
+///
+/// Returns `Err(SealError)` when every recipient is `None`, an empty slot's
+/// filler is all zero, a recipient key gives no shared secret or an all-zero
+/// one, `content_key` is all zero, `context` is longer than `u16::MAX`
+/// bytes, or the note fails to encode.
 pub fn seal_multi<K: DeterministicKem, D: Domain, const N: usize>(
     esk: &K::SecretKey,
     content_key: &[u8; KEY_LEN],
@@ -211,7 +230,10 @@ pub fn seal_multi<K: DeterministicKem, D: Domain, const N: usize>(
         );
     };
     let slots = u8::try_from(N).map_err(|_| SealError)?;
-    if context.len() > usize::from(u16::MAX) || is_all_zero(content_key) {
+    if context.len() > usize::from(u16::MAX)
+        || is_all_zero(content_key)
+        || recipients.iter().all(Option::is_none)
+    {
         return Err(SealError);
     }
 
@@ -228,7 +250,7 @@ pub fn seal_multi<K: DeterministicKem, D: Domain, const N: usize>(
         let slot_inputs = recipients.iter().zip(&shared).zip(filler);
         for (slot, ((recipient, secret), fill)) in (0u8..).zip(slot_inputs) {
             match (recipient, secret) {
-                (None, _) => bytes.extend_from_slice(fill),
+                (None, _) if !is_all_zero(fill) => bytes.extend_from_slice(fill),
                 (Some(pk), Some(secret)) if !is_all_zero(secret.as_ref()) => {
                     let info = kdf_info(&[
                         &[VERSION],
@@ -266,6 +288,7 @@ pub fn seal_multi<K: DeterministicKem, D: Domain, const N: usize>(
         epk,
     ]);
     let derived = expand(SALT_PAYLOAD, content_key, &info);
+    bytes.extend_from_slice(&derived.commit);
     bytes.extend_from_slice(&encrypt_note::<D>(&derived, note, aad)?);
 
     MultiSealedNote::parse(bytes).map_err(|_| SealError)
@@ -278,6 +301,7 @@ pub fn seal_multi<K: DeterministicKem, D: Domain, const N: usize>(
 /// slot is empty, belongs to another reader, or was sealed at another
 /// position, under another context or domain. A slot index past the last
 /// slot also gives `Ok(None)`. Returns `Err` when the commit matches but
+/// the content key fails to unwrap or to match the payload commit, or
 /// decryption, note decoding, or [`Domain::verify`] fails.
 pub fn open_slot<K: Kem, D: Domain, B: AsRef<[u8]>>(
     recipient: &Recipient<K>,
@@ -330,6 +354,9 @@ pub fn open_slot<K: Kem, D: Domain, B: AsRef<[u8]>>(
     ]);
     let derived = expand(SALT_PAYLOAD, &content_key, &info);
     content_key.zeroize();
+    if !bool::from(derived.commit.as_slice().ct_eq(envelope.payload_commit())) {
+        return Err(OpenError::Aead);
+    }
 
     decrypt_note::<D>(&derived, envelope.ct(), aad).map(Some)
 }
@@ -338,7 +365,8 @@ pub fn open_slot<K: Kem, D: Domain, B: AsRef<[u8]>>(
 /// `plaintext_len`-byte note.
 ///
 /// It has the header and length of a real envelope, a fresh valid ephemeral
-/// key, and random bytes in place of the slots and the ciphertext, so it
+/// key, and random bytes in place of the slots, the payload commit, and the
+/// ciphertext, so it
 /// cannot be told apart from one, and no slot opens.
 ///
 /// Returns `Err(SealError)` when `slots` is outside `1..=MAX_SLOTS` or the
@@ -356,7 +384,7 @@ pub fn dummy_multi<K: DeterministicKem>(
         return Err(SealError);
     }
 
-    let body = usize::from(slots) * SLOT_LEN + plaintext_len + AEAD_TAG_LEN;
+    let body = usize::from(slots) * SLOT_LEN + COMMIT_LEN + plaintext_len + AEAD_TAG_LEN;
     let mut bytes = Vec::with_capacity(HEADER_LEN + K::EPK_LEN + body);
     bytes.extend_from_slice(&[VERSION, K::KEM_ID, slots]);
     bytes.extend_from_slice(epk.as_ref());
@@ -457,7 +485,7 @@ mod tests {
         assert_eq!(envelope.ct().len(), 3 + AEAD_TAG_LEN);
         assert_eq!(
             envelope.as_bytes().len(),
-            HEADER_LEN + MockKem::EPK_LEN + 3 * SLOT_LEN + 3 + AEAD_TAG_LEN
+            HEADER_LEN + MockKem::EPK_LEN + 3 * SLOT_LEN + COMMIT_LEN + 3 + AEAD_TAG_LEN
         );
     }
 
@@ -469,6 +497,47 @@ mod tests {
         bytes.copy_within(at(0)..at(1), at(1));
         let moved = MultiSealedNote::<MockKem, _>::parse(bytes).unwrap();
         assert_eq!(open(&f.readers[0], 1, &moved), Ok(None));
+    }
+
+    #[test]
+    fn spliced_content_key_fails_the_payload_commit() {
+        // Same esk, slot count, and context, so a slot from `other` passes its
+        // own commit in `f.envelope`; only its content key differs.
+        let f = fixture();
+        let other = seal_multi::<MockKem, TestDomain, 3>(
+            &[9u8; 32],
+            &[8u8; 32],
+            &f.filler,
+            &[None, Some(f.readers[1].public_key()), None],
+            &vec![1, 2, 3],
+            CONTEXT,
+            AAD,
+        )
+        .unwrap();
+        let mut bytes = f.envelope.as_bytes().to_vec();
+        let at = |i: usize| HEADER_LEN + MockKem::EPK_LEN + i * SLOT_LEN;
+        bytes[at(1)..at(2)].copy_from_slice(other.slot(1).unwrap());
+        let spliced = MultiSealedNote::<MockKem, _>::parse(bytes).unwrap();
+        assert_eq!(open(&f.readers[1], 1, &spliced), Err(OpenError::Aead));
+    }
+
+    #[test]
+    fn duplicate_reader_opens_both_slots() {
+        let reader = Recipient::<MockKem>::new([1u8; 32]);
+        let envelope = seal_multi::<MockKem, TestDomain, 2>(
+            &[9u8; 32],
+            &[7u8; 32],
+            &[[0xF0; SLOT_LEN]; 2],
+            &[Some(reader.public_key()), Some(reader.public_key())],
+            &vec![1, 2, 3],
+            CONTEXT,
+            AAD,
+        )
+        .unwrap();
+        assert_ne!(envelope.slot(0), envelope.slot(1));
+        for slot in 0..2 {
+            assert_eq!(open(&reader, slot, &envelope), Ok(Some(vec![1, 2, 3])));
+        }
     }
 
     #[test]
@@ -574,6 +643,30 @@ mod tests {
         assert_eq!(seal(&[0u8; 32], CONTEXT).unwrap_err(), SealError);
         let long_context = vec![0u8; usize::from(u16::MAX) + 1];
         assert_eq!(seal(&[7u8; 32], &long_context).unwrap_err(), SealError);
+
+        let empty = |fill: u8| {
+            seal_multi::<MockKem, TestDomain, 2>(
+                &[9u8; 32],
+                &[7u8; 32],
+                &[[fill; SLOT_LEN]; 2],
+                &[Some(&reader), None],
+                &vec![1],
+                CONTEXT,
+                AAD,
+            )
+        };
+        assert!(empty(0xF0).is_ok());
+        assert_eq!(empty(0).unwrap_err(), SealError);
+        let nobody = seal_multi::<MockKem, TestDomain, 1>(
+            &[9u8; 32],
+            &[7u8; 32],
+            &[[0xF0; SLOT_LEN]],
+            &[None],
+            &vec![1],
+            CONTEXT,
+            AAD,
+        );
+        assert_eq!(nobody.unwrap_err(), SealError);
 
         // MockKem's shared secret is `esk ^ pk`, so `esk == pk` gives zero.
         let zero_shared = seal_multi::<MockKem, TestDomain, 1>(

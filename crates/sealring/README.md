@@ -70,7 +70,7 @@ Batching alone is worth about 13% on k256 and nothing on x25519 or xwing, which 
 `seal_multi` seals one note to `N` reader slots (`1..=16`); `open_slot` opens one. The caller supplies `esk`, the content key, and the empty-slot filler.
 
 ```text
-[ 0x02 | kem_id | N | epk | slot_0 .. slot_{N-1} | ct ]
+[ 0x02 | kem_id | N | epk | slot_0 .. slot_{N-1} | payload_commit | ct ]
 slot_i = commit_i | ChaCha20-Poly1305(content_key)    (80 bytes; empty slot = filler)
 slot   info: lp(2) lp(kem_id) lp(N) lp(i) lp(tag) lp(context) lp(epk) lp(pk_i), salt "sealring/v2"
 payload info: lp(2) lp(kem_id) lp(N) lp(tag) lp(context) lp(epk), salt "sealring/v2/payload", IKM content_key
