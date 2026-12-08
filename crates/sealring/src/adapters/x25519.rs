@@ -41,6 +41,7 @@ impl Kem for X25519 {
     type PublicKey = PublicKey;
     type SecretKey = StaticSecret;
     type Epk = [u8; X25519_EPK_LEN];
+    type EncodedPk = [u8; X25519_EPK_LEN];
     type SharedSecret = X25519SharedSecret;
 
     const KEM_ID: u8 = 0x02;
@@ -74,7 +75,7 @@ impl Kem for X25519 {
         PublicKey::from(sk)
     }
 
-    fn encode_pk(pk: &Self::PublicKey) -> Self::Epk {
+    fn encode_pk(pk: &Self::PublicKey) -> Self::EncodedPk {
         pk.to_bytes()
     }
 }

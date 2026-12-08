@@ -11,7 +11,7 @@ use crate::kem::Kem;
 pub struct Recipient<K: Kem> {
     sk: K::SecretKey,
     pk: K::PublicKey,
-    pk_encoded: K::Epk,
+    pk_encoded: K::EncodedPk,
 }
 
 impl<K: Kem> Recipient<K> {
@@ -32,8 +32,8 @@ impl<K: Kem> Recipient<K> {
         &self.sk
     }
 
-    /// The public key in `Epk` encoding, the form suite v1 binds into the
-    /// KDF info.
+    /// The public key as `EncodedPk`, the form suite v1 binds into the KDF
+    /// info.
     pub(crate) fn pk_encoded(&self) -> &[u8] {
         self.pk_encoded.as_ref()
     }

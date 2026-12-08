@@ -42,6 +42,7 @@ impl Kem for K256 {
     type PublicKey = k256::PublicKey;
     type SecretKey = k256::SecretKey;
     type Epk = [u8; K256_EPK_LEN];
+    type EncodedPk = [u8; K256_EPK_LEN];
     type SharedSecret = K256SharedSecret;
 
     const KEM_ID: u8 = 0x01;
@@ -69,7 +70,7 @@ impl Kem for K256 {
         sk.public_key()
     }
 
-    fn encode_pk(pk: &Self::PublicKey) -> Self::Epk {
+    fn encode_pk(pk: &Self::PublicKey) -> Self::EncodedPk {
         let sec1 = pk.to_sec1_bytes();
         let mut epk = [0u8; K256_EPK_LEN];
         epk.copy_from_slice(&sec1);

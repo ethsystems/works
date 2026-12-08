@@ -153,6 +153,7 @@ impl Kem for Grumpkin {
     type PublicKey = Affine;
     type SecretKey = Fr;
     type Epk = [u8; GRUMPKIN_EPK_LEN];
+    type EncodedPk = [u8; GRUMPKIN_EPK_LEN];
     type SharedSecret = GrumpkinSharedSecret;
 
     const KEM_ID: u8 = 0x03;
@@ -187,7 +188,7 @@ impl Kem for Grumpkin {
         mul_generator(sk)
     }
 
-    fn encode_pk(pk: &Self::PublicKey) -> Self::Epk {
+    fn encode_pk(pk: &Self::PublicKey) -> Self::EncodedPk {
         compress(pk)
     }
 

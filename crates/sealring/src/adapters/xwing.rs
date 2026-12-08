@@ -204,24 +204,6 @@ impl XWingSecretKey {
     }
 }
 
-/// The `Epk` encoding: an encapsulation ciphertext, or an encoded public
-/// key. Only its bytes are exposed.
-pub struct XWingEncoding(Encoding);
-
-enum Encoding {
-    Ciphertext([u8; XWING_EPK_LEN]),
-    PublicKey([u8; XWING_PK_LEN]),
-}
-
-impl AsRef<[u8]> for XWingEncoding {
-    fn as_ref(&self) -> &[u8] {
-        match &self.0 {
-            Encoding::Ciphertext(bytes) => bytes,
-            Encoding::PublicKey(bytes) => bytes,
-        }
-    }
-}
-
 /// X-Wing combiner output, zeroized on drop.
 pub struct XWingSharedSecret(Zeroizing<[u8; 32]>);
 
@@ -252,7 +234,8 @@ impl core::error::Error for Error {}
 impl Kem for XWing {
     type PublicKey = XWingPublicKey;
     type SecretKey = XWingSecretKey;
-    type Epk = XWingEncoding;
+    type Epk = [u8; XWING_EPK_LEN];
+    type EncodedPk = [u8; XWING_PK_LEN];
     type SharedSecret = XWingSharedSecret;
 
     const KEM_ID: u8 = 0x04;
@@ -281,10 +264,7 @@ impl Kem for XWing {
             ct_x.as_bytes(),
             to.public_key_x25519.as_bytes(),
         );
-        (
-            XWingEncoding(Encoding::Ciphertext(ct)),
-            XWingSharedSecret(shared),
-        )
+        (ct, XWingSharedSecret(shared))
     }
 
     /// The X25519 leg runs first: it is cheap, and whether `ct_X` is
@@ -314,8 +294,8 @@ impl Kem for XWing {
         }
     }
 
-    fn encode_pk(pk: &Self::PublicKey) -> Self::Epk {
-        XWingEncoding(Encoding::PublicKey(pk.to_bytes()))
+    fn encode_pk(pk: &Self::PublicKey) -> Self::EncodedPk {
+        pk.to_bytes()
     }
 }
 

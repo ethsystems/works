@@ -13,6 +13,10 @@ pub trait Kem {
     /// Ephemeral public key carried in the envelope alongside the ciphertext.
     type Epk: AsRef<[u8]>;
 
+    /// Recipient public key in the byte form suite v1 binds into the KDF
+    /// info. Its length can differ from `EPK_LEN`.
+    type EncodedPk: AsRef<[u8]>;
+
     /// Per-envelope KEM output fed into HKDF, viewed as the bytes the KDF
     /// extracts from. The crate calls [`Zeroize::zeroize`] on every value it
     /// owns once that value has been consumed.
@@ -45,8 +49,8 @@ pub trait Kem {
     /// `conformance_derive_pk_agrees` from the `test-helpers` suite.
     fn derive_pk(sk: &Self::SecretKey) -> Self::PublicKey;
 
-    /// Encodes `pk` in the same format as `Epk`.
-    fn encode_pk(pk: &Self::PublicKey) -> Self::Epk;
+    /// Encodes `pk` as `EncodedPk`.
+    fn encode_pk(pk: &Self::PublicKey) -> Self::EncodedPk;
 
     /// Decapsulates a batch of ephemeral keys, one output slot per input.
     ///
