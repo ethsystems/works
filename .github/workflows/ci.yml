@@ -91,6 +91,12 @@ jobs:
           echo "hack flags: $flags"
           # unquoted: the translator emits several arguments
           cargo hack nextest run -p "$CRATE" $flags --no-tests=pass
+      # The depth-2 powerset never enables the adapter matrix or the benches.
+      - name: All features (sealring)
+        if: matrix.crate == 'sealring'
+        run: |
+          cargo nextest run -p sealring --all-features
+          cargo bench -p sealring --all-features --no-run
 
   # hack.toml skips the docs feature, so it is covered here instead.
   docs:

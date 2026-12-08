@@ -138,7 +138,7 @@ cargo run -p sealring --example seal_open --features x25519
 | `k256` | k256 with `ecdh` | secp256k1, matches most consumers |
 | `x25519` | x25519-dalek | |
 | `grumpkin` | ark-grumpkin | heaviest adapter; duplicates the rand/digest stack because arkworks still sits on rand_core 0.6 and digest 0.10. The adapter never routes the caller's rng into arkworks: it draws raw bytes from `CryptoRng` and builds the scalar with `from_le_bytes_mod_order` |
-| `xwing` | ml-kem, x25519-dalek, sha3, shake | X-Wing (X25519 + ML-KEM-768) hybrid post-quantum KEM; 1120-byte epk, 1216-byte public key, 32-byte seed secret key. Confidentiality needs a break of both X25519 and ML-KEM-768; recipient privacy holds only while ML-KEM-768 does, because `ct_X` does not depend on the recipient |
+| `xwing` | ml-kem, x25519-dalek, sha3, shake | X-Wing (X25519 + ML-KEM-768) hybrid post-quantum KEM; 1120-byte epk, 1216-byte public key, 32-byte seed secret key. Confidentiality needs a break of both X25519 and ML-KEM-768; recipient privacy is no stronger than ML-KEM-768, because `ct_X` does not depend on the recipient. ML-KEM anonymity is proven only for round-3 Kyber ([2022/1696](https://eprint.iacr.org/2022/1696)) |
 | `parallel` | rayon | chunked scan across the rayon thread pool, `Scanner::scan_parallel` |
 | `serde`, `wincode` | gated derives on `SealedNote` | rotortree pattern, serializes the byte string only |
 | `std` | forwards std to dependencies | |
