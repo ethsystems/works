@@ -22,11 +22,10 @@ include = [
 rand_core = { version = "0.10", default-features = false }
 zeroize = { version = "1.8", default-features = false }
 subtle = { version = "2.6", default-features = false }
-# Held at the versions the RISC Zero 3.1 guest accelerates.
-hkdf = { version = "=0.12.4", default-features = false }
-sha2 = { version = "=0.10.9", default-features = false }
+hkdf = { version = "0.13", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
-k256 = { version = "=0.13.4", default-features = false, features = ["ecdh", "arithmetic", "alloc"], optional = true }
+k256 = { version = "0.14", default-features = false, features = ["ecdh", "arithmetic", "alloc"], optional = true }
 x25519-dalek = { version = "3.0", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"], optional = true }
 ml-kem = { version = "0.3", default-features = false, features = ["alloc", "zeroize"], optional = true }
 sha3 = { version = "0.12", default-features = false, features = ["zeroize"], optional = true }

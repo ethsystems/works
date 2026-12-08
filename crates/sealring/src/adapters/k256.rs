@@ -9,7 +9,7 @@ use k256::{
     elliptic_curve::{
         BatchNormalize,
         point::AffineCoordinates,
-        sec1::ToEncodedPoint,
+        sec1::ToSec1Point,
     },
 };
 use rand_core::CryptoRng;
@@ -153,7 +153,7 @@ impl DeterministicKem for K256 {
             AffineScratch(ProjectivePoint::batch_normalize(points.0.as_slice()));
 
         let mut epk = [0u8; K256_EPK_LEN];
-        epk.copy_from_slice(affines.0[0].to_encoded_point(true).as_bytes());
+        epk.copy_from_slice(affines.0[0].to_sec1_point(true).as_bytes());
         let mut shared_points = affines.0[1..].iter();
         let shared = core::array::from_fn(|i| {
             recipients[i].map(|_| {
