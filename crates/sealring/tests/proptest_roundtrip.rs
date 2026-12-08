@@ -233,6 +233,81 @@ mod x25519_roundtrip {
     }
 }
 
+#[cfg(feature = "xwing")]
+mod xwing_roundtrip {
+    use proptest::prelude::*;
+    use rand_chacha::ChaCha20Rng;
+    use rand_core::SeedableRng;
+    use sealring::{
+        Recipient,
+        SealedNote,
+        XWing,
+        adapters::xwing::XWingSecretKey,
+        open,
+        seal,
+        test_util::TestDomain,
+    };
+
+    proptest! {
+        #[test]
+        fn round_trips(
+            seed in any::<u64>(),
+            note in prop::collection::vec(any::<u8>(), 0..256),
+            aad in prop::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let mut rng = ChaCha20Rng::seed_from_u64(seed);
+            let me = Recipient::<XWing>::new(XWingSecretKey::generate(&mut rng));
+
+            let envelope =
+                seal::<XWing, TestDomain>(me.public_key(), &note, &aad, &mut rng)
+                    .unwrap();
+            let opened = open::<XWing, TestDomain, _>(&me, &envelope, &aad).unwrap();
+            prop_assert_eq!(opened, Some(note));
+        }
+
+        #[test]
+        fn bit_flip_never_opens(
+            seed in any::<u64>(),
+            note in prop::collection::vec(any::<u8>(), 1..256),
+            aad in prop::collection::vec(any::<u8>(), 0..64),
+            flip_index in any::<usize>(),
+        ) {
+            let mut rng = ChaCha20Rng::seed_from_u64(seed);
+            let me = Recipient::<XWing>::new(XWingSecretKey::generate(&mut rng));
+
+            let envelope =
+                seal::<XWing, TestDomain>(me.public_key(), &note, &aad, &mut rng)
+                    .unwrap();
+            let mut bytes = envelope.as_bytes().to_vec();
+            let idx = flip_index % bytes.len();
+            bytes[idx] ^= 0x01;
+
+            if let Ok(parsed) = SealedNote::<XWing, Vec<u8>>::parse(bytes) {
+                let result = open::<XWing, TestDomain, _>(&me, &parsed, &aad);
+                prop_assert!(!matches!(result, Ok(Some(_))));
+            }
+        }
+
+        #[test]
+        fn wrong_key_never_opens(
+            seed in any::<u64>(),
+            note in prop::collection::vec(any::<u8>(), 0..256),
+            aad in prop::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let mut rng = ChaCha20Rng::seed_from_u64(seed);
+            let stranger =
+                Recipient::<XWing>::new(XWingSecretKey::generate(&mut rng));
+            let me = Recipient::<XWing>::new(XWingSecretKey::generate(&mut rng));
+
+            let envelope =
+                seal::<XWing, TestDomain>(stranger.public_key(), &note, &aad, &mut rng)
+                    .unwrap();
+            let result = open::<XWing, TestDomain, _>(&me, &envelope, &aad);
+            prop_assert!(matches!(result, Ok(None)));
+        }
+    }
+}
+
 #[cfg(feature = "grumpkin")]
 mod grumpkin_roundtrip {
     use ark_ff::PrimeField;

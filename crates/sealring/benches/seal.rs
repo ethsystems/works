@@ -13,6 +13,7 @@ use sealring::{
     K256,
     Kem,
     X25519,
+    XWing,
     seal,
     test_util::TestDomain,
 };
@@ -85,10 +86,15 @@ fn bench_seal_grumpkin(c: &mut Criterion) {
     bench_seal_adapter::<Grumpkin>(c, "grumpkin");
 }
 
+fn bench_seal_xwing(c: &mut Criterion) {
+    bench_seal_adapter::<XWing>(c, "xwing");
+}
+
 criterion_group!(
     benches,
     bench_seal_x25519,
     bench_seal_k256,
-    bench_seal_grumpkin
+    bench_seal_grumpkin,
+    bench_seal_xwing
 );
 criterion_main!(benches);

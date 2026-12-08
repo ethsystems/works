@@ -136,3 +136,42 @@ fn k256_scan_miss_path_allocates_nothing() {
     assert!(results.is_empty());
     assert_eq!(count, 0, "k256 scan miss path must not allocate");
 }
+
+/// X-Wing's ML-KEM keys box their halves, so the miss path needs its own
+/// proof that decapsulation allocates nothing.
+#[cfg(feature = "xwing")]
+#[test]
+fn xwing_scan_miss_path_allocates_nothing() {
+    use sealring::{
+        Kem,
+        XWing,
+        adapters::xwing::XWingSecretKey,
+    };
+
+    let aad = b"scan-alloc-xwing-aad";
+    let mut rng = ChaCha20Rng::seed_from_u64(55);
+
+    let recipient = Recipient::<XWing>::new(XWingSecretKey::generate(&mut rng));
+    let stranger_pk = XWing::derive_pk(&XWingSecretKey::generate(&mut rng));
+
+    let envelopes: Vec<_> = (0..200)
+        .map(|i| {
+            sealring::seal::<XWing, TestDomain>(
+                &stranger_pk,
+                &vec![(i % 256) as u8],
+                aad,
+                &mut rng,
+            )
+            .unwrap()
+        })
+        .collect();
+    let refs: Vec<_> = envelopes.iter().collect();
+
+    let mut scanner = Scanner::<XWing, TestDomain>::new(recipient);
+
+    let (results, count) =
+        count_allocations(|| scanner.scan(refs.iter().copied(), aad).collect::<Vec<_>>());
+
+    assert!(results.is_empty());
+    assert_eq!(count, 0, "xwing scan miss path must not allocate");
+}

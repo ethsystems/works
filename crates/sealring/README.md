@@ -4,7 +4,7 @@ A generic sealed-note envelope: seal a note to a recipient public key, open it w
 
 <!-- ANCHOR: intro -->
 
-`sealring` (a sealing ring is a mechanical seal) packages note-encryption architecture that shielded-pool and stealth-address PoCs keep reimplementing: secp256k1 or X25519 ECDH, HKDF-SHA256, ChaCha20-Poly1305. 
+`sealring` (a sealing ring is a mechanical seal) packages note-encryption architecture: secp256k1 or X25519 ECDH or the X-Wing post-quantum hybrid KEM, HKDF-SHA256, ChaCha20-Poly1305. 
 
 ### how it works
 
@@ -124,6 +124,7 @@ cargo run -p sealring --example seal_open --features x25519
 | `k256` | k256 with `ecdh` | secp256k1, matches most consumers |
 | `x25519` | x25519-dalek | |
 | `grumpkin` | ark-grumpkin | heaviest adapter; duplicates the rand/digest stack because arkworks still sits on rand_core 0.6 and digest 0.10. The adapter never routes the caller's rng into arkworks: it draws raw bytes from `CryptoRng` and builds the scalar with `from_le_bytes_mod_order` |
+| `xwing` | ml-kem, x25519-dalek, sha3, shake | X-Wing (X25519 + ML-KEM-768) hybrid post-quantum KEM; 1120-byte epk, 1216-byte public key, 32-byte seed secret key |
 | `parallel` | rayon | chunked scan across the rayon thread pool, `Scanner::scan_parallel` |
 | `serde`, `wincode` | gated derives on `SealedNote` | rotortree pattern, serializes the byte string only |
 | `std` | forwards std to dependencies | |

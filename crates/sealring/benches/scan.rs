@@ -12,6 +12,7 @@ use sealring::{
     Kem,
     Scanner,
     X25519,
+    XWing,
     open,
     test_util::TestDomain,
 };
@@ -33,6 +34,11 @@ const HIT_RATES: [f64; 2] = [0.0, 0.01];
 /// adapters, which puts a 16384-envelope scan at about 1.1 s per iteration,
 /// so it scans the small batch only.
 const GRUMPKIN_COUNTS: [usize; 1] = [1_024];
+
+/// X-Wing runs a full ML-KEM-768 decapsulation on every envelope, which
+/// puts a 16384-envelope scan at about 1.0 s per iteration, so it scans the
+/// small batch only.
+const XWING_COUNTS: [usize; 1] = [1_024];
 
 /// Note sizes for the note-size sweep, spanning the 48-byte baseline up to
 /// the largest note that stays under the crate's `MAX_CT_LEN` once the
@@ -134,6 +140,10 @@ fn bench_scan_grumpkin(c: &mut Criterion) {
     bench_scan_adapter::<Grumpkin>(c, "grumpkin", &GRUMPKIN_COUNTS);
 }
 
+fn bench_scan_xwing(c: &mut Criterion) {
+    bench_scan_adapter::<XWing>(c, "xwing", &XWING_COUNTS);
+}
+
 /// Sweeps note size against hit rate on one adapter, locating the size at
 /// which the AEAD pass costs as much as the decapsulation that precedes it.
 ///
@@ -199,6 +209,7 @@ criterion_group!(
     bench_scan_x25519,
     bench_scan_k256,
     bench_scan_grumpkin,
+    bench_scan_xwing,
     bench_scan_note_len
 );
 criterion_main!(benches);
