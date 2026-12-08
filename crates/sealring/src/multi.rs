@@ -12,9 +12,16 @@ use std::vec::Vec;
 
 use chacha20poly1305::{
     Nonce,
-    aead::Aead,
+    aead::{
+        Aead,
+        Payload,
+    },
 };
 use rand_core::CryptoRng;
+use sha2::{
+    Digest,
+    Sha256,
+};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
@@ -185,6 +192,15 @@ fn kdf_info(fields: &[&[u8]]) -> Vec<u8> {
     info
 }
 
+/// The aad of every slot's key wrap: `SHA-256(payload_commit || ct)`.
+fn payload_hash(payload_commit: &[u8], ct: &[u8]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(payload_commit)
+        .chain_update(ct)
+        .finalize()
+        .into()
+}
+
 /// Seals `note` to up to `N` readers under domain `D`, binding `context` and
 /// `aad`.
 ///
@@ -201,7 +217,9 @@ fn kdf_info(fields: &[&[u8]]) -> Vec<u8> {
 /// position or opened under another context does not open.
 ///
 /// The payload commit makes the content key committing: a sender cannot hand
-/// two readers different content keys that both open the payload.
+/// two readers different content keys that both open the payload. Each slot
+/// also binds the payload, so a reader cannot rewrite the payload other
+/// readers see.
 ///
 /// # Security
 ///
@@ -247,6 +265,17 @@ pub fn seal_multi<K: DeterministicKem, D: Domain, const N: usize>(
         if epk.len() != K::EPK_LEN {
             return Err(SealError);
         }
+        let info = kdf_info(&[
+            &[VERSION],
+            &[K::KEM_ID],
+            &[slots],
+            D::DOMAIN_TAG.as_bytes(),
+            context,
+            epk,
+        ]);
+        let payload = expand(SALT_PAYLOAD, content_key, &info);
+        let ct = encrypt_note::<D>(&payload, note, aad)?;
+        let bound = payload_hash(&payload.commit, &ct);
         let slot_inputs = recipients.iter().zip(&shared).zip(filler);
         for (slot, ((recipient, secret), fill)) in (0u8..).zip(slot_inputs) {
             match (recipient, secret) {
@@ -264,7 +293,13 @@ pub fn seal_multi<K: DeterministicKem, D: Domain, const N: usize>(
                     ]);
                     let derived = expand(SALT_SLOT, secret.as_ref(), &info);
                     let wrapped_key = cipher_from(&derived.key)
-                        .encrypt(&Nonce::from(derived.nonce), content_key.as_slice())
+                        .encrypt(
+                            &Nonce::from(derived.nonce),
+                            Payload {
+                                msg: content_key,
+                                aad: &bound,
+                            },
+                        )
                         .map_err(|_| SealError)?;
                     bytes.extend_from_slice(&derived.commit);
                     bytes.extend_from_slice(&wrapped_key);
@@ -272,24 +307,14 @@ pub fn seal_multi<K: DeterministicKem, D: Domain, const N: usize>(
                 _ => return Err(SealError),
             }
         }
+        bytes.extend_from_slice(&payload.commit);
+        bytes.extend_from_slice(&ct);
         Ok(())
     })();
     for secret in shared.iter_mut().flatten() {
         secret.zeroize();
     }
     wrapped?;
-
-    let info = kdf_info(&[
-        &[VERSION],
-        &[K::KEM_ID],
-        &[slots],
-        D::DOMAIN_TAG.as_bytes(),
-        context,
-        epk,
-    ]);
-    let derived = expand(SALT_PAYLOAD, content_key, &info);
-    bytes.extend_from_slice(&derived.commit);
-    bytes.extend_from_slice(&encrypt_note::<D>(&derived, note, aad)?);
 
     MultiSealedNote::parse(bytes).map_err(|_| SealError)
 }
@@ -303,6 +328,8 @@ pub fn seal_multi<K: DeterministicKem, D: Domain, const N: usize>(
 /// slot also gives `Ok(None)`. Returns `Err` when the commit matches but
 /// the content key fails to unwrap or to match the payload commit, or
 /// decryption, note decoding, or [`Domain::verify`] fails.
+///
+/// `slot` is the index of the reader's role; a reader knows its index.
 pub fn open_slot<K: Kem, D: Domain, B: AsRef<[u8]>>(
     recipient: &Recipient<K>,
     slot: u8,
@@ -341,7 +368,13 @@ pub fn open_slot<K: Kem, D: Domain, B: AsRef<[u8]>>(
         return Ok(None);
     }
     let mut content_key = cipher_from(&derived.key)
-        .decrypt(&Nonce::from(derived.nonce), wrapped_key)
+        .decrypt(
+            &Nonce::from(derived.nonce),
+            Payload {
+                msg: wrapped_key,
+                aad: &payload_hash(envelope.payload_commit(), envelope.ct()),
+            },
+        )
         .map_err(|_| OpenError::Aead)?;
 
     let info = kdf_info(&[
@@ -519,6 +552,27 @@ mod tests {
         bytes[at(1)..at(2)].copy_from_slice(other.slot(1).unwrap());
         let spliced = MultiSealedNote::<MockKem, _>::parse(bytes).unwrap();
         assert_eq!(open(&f.readers[1], 1, &spliced), Err(OpenError::Aead));
+    }
+
+    #[test]
+    fn reader_cannot_replace_the_payload() {
+        // Reader 0 knows the content key and re-encrypts another note under it.
+        let f = fixture();
+        let info = kdf_info(&[
+            &[VERSION],
+            &[MockKem::KEM_ID],
+            &[3],
+            TestDomain::DOMAIN_TAG.as_bytes(),
+            CONTEXT,
+            f.envelope.epk(),
+        ]);
+        let payload = expand(SALT_PAYLOAD, &[7u8; 32], &info);
+        let ct = encrypt_note::<TestDomain>(&payload, &vec![4, 5, 6], AAD).unwrap();
+        let mut bytes = f.envelope.as_bytes().to_vec();
+        bytes.truncate(ct_start::<MockKem>(3));
+        bytes.extend_from_slice(&ct);
+        let replaced = MultiSealedNote::<MockKem, _>::parse(bytes).unwrap();
+        assert_eq!(open(&f.readers[1], 1, &replaced), Err(OpenError::Aead));
     }
 
     #[test]
