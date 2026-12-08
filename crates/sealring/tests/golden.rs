@@ -160,6 +160,37 @@ mod golden_grumpkin {
     }
 }
 
+#[cfg(feature = "xwing")]
+mod golden_xwing {
+    use rand_chacha::ChaCha20Rng;
+    use rand_core::SeedableRng;
+    use sealring::{
+        Kem,
+        XWing,
+        adapters::xwing::XWingSecretKey,
+        seal,
+        test_util::TestDomain,
+    };
+
+    use super::{
+        AAD,
+        NOTE,
+        decode_hex,
+    };
+
+    /// Frozen suite v1 wire format for xwing. A mismatch is a format break.
+    #[test]
+    fn matches_frozen_vector() {
+        let mut rng = ChaCha20Rng::seed_from_u64(400);
+        let pk = XWing::derive_pk(&XWingSecretKey::generate(&mut rng));
+
+        let envelope =
+            seal::<XWing, TestDomain>(&pk, &NOTE.to_vec(), AAD, &mut rng).unwrap();
+        let expected = decode_hex(include_str!("golden/xwing.hex"));
+        assert_eq!(envelope.as_bytes(), expected.as_slice());
+    }
+}
+
 /// Prints the current suite v1 wire-format hex for every adapter enabled in
 /// this build. Run with the target adapter's feature on, for example
 /// `cargo nextest run -p sealring --features k256,test-helpers,std --
@@ -228,5 +259,20 @@ fn golden_regen() {
         let envelope =
             seal::<Grumpkin, TestDomain>(&pk, &NOTE.to_vec(), AAD, &mut rng).unwrap();
         println!("grumpkin {}", encode_hex(envelope.as_bytes()));
+    }
+
+    #[cfg(feature = "xwing")]
+    {
+        use sealring::{
+            Kem,
+            XWing,
+            adapters::xwing::XWingSecretKey,
+        };
+
+        let mut rng = ChaCha20Rng::seed_from_u64(400);
+        let pk = XWing::derive_pk(&XWingSecretKey::generate(&mut rng));
+        let envelope =
+            seal::<XWing, TestDomain>(&pk, &NOTE.to_vec(), AAD, &mut rng).unwrap();
+        println!("xwing {}", encode_hex(envelope.as_bytes()));
     }
 }

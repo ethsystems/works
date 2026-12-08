@@ -1,6 +1,6 @@
 [package]
 name = "sealring"
-version = "0.3.1"
+version = "0.4.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -27,6 +27,9 @@ sha2 = { version = "0.11", default-features = false }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 k256 = { version = "0.14", default-features = false, features = ["ecdh", "arithmetic", "alloc"], optional = true }
 x25519-dalek = { version = "3.0", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"], optional = true }
+ml-kem = { version = "0.3", default-features = false, features = ["alloc", "zeroize"], optional = true }
+sha3 = { version = "0.12", default-features = false, features = ["zeroize"], optional = true }
+shake = { version = "0.1", default-features = false, features = ["zeroize"], optional = true }
 ark-grumpkin = { version = "0.6", default-features = false, optional = true }
 ark-ec = { version = "0.6", default-features = false, optional = true }
 ark-ff = { version = "0.6", default-features = false, optional = true }
@@ -58,6 +61,7 @@ std = [
 ]
 k256 = ["dep:k256"]
 x25519 = ["dep:x25519-dalek"]
+xwing = ["dep:ml-kem", "dep:sha3", "dep:shake", "dep:x25519-dalek"]
 grumpkin = ["dep:ark-grumpkin", "dep:ark-ec", "dep:ark-ff", "dep:ark-serialize"]
 parallel = ["std", "dep:rayon"]
 serde = ["dep:serde"]
@@ -68,17 +72,17 @@ docs = ["dep:include-utils"]
 [[bench]]
 name = "scan"
 harness = false
-required-features = ["x25519", "k256", "grumpkin", "test-helpers", "std"]
+required-features = ["x25519", "k256", "grumpkin", "xwing", "test-helpers", "std"]
 
 [[bench]]
 name = "seal"
 harness = false
-required-features = ["x25519", "k256", "grumpkin", "test-helpers", "std"]
+required-features = ["x25519", "k256", "grumpkin", "xwing", "test-helpers", "std"]
 
 [[bench]]
 name = "micro"
 harness = false
-required-features = ["x25519", "k256", "grumpkin", "test-helpers", "std"]
+required-features = ["x25519", "k256", "grumpkin", "xwing", "test-helpers", "std"]
 
 [[example]]
 name = "seal_open"

@@ -97,6 +97,10 @@ pub(crate) const fn suite_asserts<K: Kem, D: Domain>() {
         K::EPK_LEN <= u16::MAX as usize,
         "epk must fit its u16 kdf info length prefix"
     );
+    assert!(
+        K::ENCODED_PK_LEN <= u16::MAX as usize,
+        "encoded pk must fit its u16 kdf info length prefix"
+    );
 }
 
 /// Appends the HKDF-Expand info string to `out`: `lp(version) lp(kem_id)

@@ -67,3 +67,7 @@ pub use adapters::x25519::X25519;
 #[cfg(feature = "grumpkin")]
 #[cfg_attr(docsrs, doc(cfg(feature = "grumpkin")))]
 pub use adapters::grumpkin::Grumpkin;
+
+#[cfg(feature = "xwing")]
+#[cfg_attr(docsrs, doc(cfg(feature = "xwing")))]
+pub use adapters::xwing::XWing;

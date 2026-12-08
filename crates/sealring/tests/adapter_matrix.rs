@@ -2,7 +2,8 @@
     feature = "test-helpers",
     feature = "k256",
     feature = "x25519",
-    feature = "grumpkin"
+    feature = "grumpkin",
+    feature = "xwing"
 ))]
 
 use ark_ff::PrimeField;
@@ -19,6 +20,8 @@ use sealring::{
     Kem,
     Recipient,
     X25519,
+    XWing,
+    adapters::xwing::XWingSecretKey,
     open,
     seal,
     test_util::{
@@ -63,8 +66,17 @@ impl MatrixKem for Grumpkin {
     }
 }
 
+impl MatrixKem for XWing {
+    fn matrix_sk(rng: &mut impl CryptoRng) -> Self::SecretKey {
+        XWingSecretKey::generate(rng)
+    }
+}
+
 #[crabtime::function]
 fn gen_matrix_round_trip(kems: Vec<String>) {
+    // Clippy hands `-D warnings` to the project crabtime builds for each
+    // generator, which never reads its own `SOURCE_CODE` constant.
+    #![allow(dead_code)]
     for kem in kems {
         let suffix = kem.to_lowercase();
         crabtime::output! {
@@ -87,10 +99,11 @@ fn gen_matrix_round_trip(kems: Vec<String>) {
     }
 }
 
-gen_matrix_round_trip!(["MockKem", "K256", "X25519", "Grumpkin"]);
+gen_matrix_round_trip!(["MockKem", "K256", "X25519", "Grumpkin", "XWing"]);
 
 #[crabtime::function]
 fn gen_matrix_wrong_key(kems: Vec<String>) {
+    #![allow(dead_code)]
     for kem in kems {
         let suffix = kem.to_lowercase();
         crabtime::output! {
@@ -117,4 +130,4 @@ fn gen_matrix_wrong_key(kems: Vec<String>) {
     }
 }
 
-gen_matrix_wrong_key!(["MockKem", "K256", "X25519", "Grumpkin"]);
+gen_matrix_wrong_key!(["MockKem", "K256", "X25519", "Grumpkin", "XWing"]);

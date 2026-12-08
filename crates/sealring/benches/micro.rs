@@ -22,6 +22,7 @@ use sealring::{
     Kem,
     SCAN_CHUNK,
     X25519,
+    XWing,
     open,
     test_util::TestDomain,
 };
@@ -112,10 +113,15 @@ fn bench_micro_grumpkin(c: &mut Criterion) {
     bench_ops::<Grumpkin>(c, "grumpkin");
 }
 
+fn bench_micro_xwing(c: &mut Criterion) {
+    bench_ops::<XWing>(c, "xwing");
+}
+
 criterion_group!(
     benches,
     bench_micro_x25519,
     bench_micro_k256,
-    bench_micro_grumpkin
+    bench_micro_grumpkin,
+    bench_micro_xwing
 );
 criterion_main!(benches);

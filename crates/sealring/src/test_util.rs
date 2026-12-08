@@ -61,10 +61,12 @@ impl Kem for MockKem {
     type PublicKey = [u8; 32];
     type SecretKey = [u8; 32];
     type Epk = [u8; 32];
+    type EncodedPk = [u8; 32];
     type SharedSecret = MockSharedSecret;
 
     const KEM_ID: u8 = 0xFF;
     const EPK_LEN: usize = 32;
+    const ENCODED_PK_LEN: usize = 32;
 
     fn encap(
         rng: &mut impl CryptoRng,
@@ -85,7 +87,7 @@ impl Kem for MockKem {
         *sk
     }
 
-    fn encode_pk(pk: &Self::PublicKey) -> Self::Epk {
+    fn encode_pk(pk: &Self::PublicKey) -> Self::EncodedPk {
         *pk
     }
 }
@@ -161,4 +163,5 @@ pub fn conformance_derive_pk_agrees<K: Kem>(pk: &K::PublicKey, sk: &K::SecretKey
         K::encode_pk(pk).as_ref(),
         "derive_pk must reproduce the public key belonging to sk"
     );
+    assert_eq!(K::encode_pk(pk).as_ref().len(), K::ENCODED_PK_LEN);
 }

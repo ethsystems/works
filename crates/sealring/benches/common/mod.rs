@@ -17,6 +17,8 @@ use sealring::{
     Recipient,
     SealedNote,
     X25519,
+    XWing,
+    adapters::xwing::XWingSecretKey,
     seal,
 };
 use x25519_dalek::StaticSecret;
@@ -45,6 +47,12 @@ impl GenKeypair for K256 {
 impl GenKeypair for X25519 {
     fn secret_key(rng: &mut ChaCha20Rng) -> Self::SecretKey {
         StaticSecret::random_from_rng(rng)
+    }
+}
+
+impl GenKeypair for XWing {
+    fn secret_key(rng: &mut ChaCha20Rng) -> Self::SecretKey {
+        XWingSecretKey::generate(rng)
     }
 }
 
