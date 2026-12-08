@@ -160,6 +160,9 @@ fn xwing_public_key_import_rejects_bad_encodings() {
 
     let short = XWingPublicKey::try_from(&valid[..PK_LEN - 1]).unwrap_err();
     assert_eq!(short.to_string(), "invalid x-wing public key");
+    // Too short for the ML-KEM half too.
+    assert!(XWingPublicKey::try_from(&valid[..PK_LEN - X25519_LEN - 1]).is_err());
+    assert!(XWingPublicKey::try_from(&[][..]).is_err());
     assert!(
         XWingPublicKey::try_from([valid.as_slice(), &[0]].concat().as_slice()).is_err()
     );
@@ -174,8 +177,9 @@ fn xwing_public_key_import_rejects_bad_encodings() {
 #[test]
 fn xwing_public_key_import_requires_canonical_x25519() {
     let p = u_coordinate(NON_CANONICAL_LOW_ORDER[0]);
-    let mut p_minus_1 = p;
-    p_minus_1[0] -= 1;
+    // `p - 1` is low-order, so the largest key that imports is `p - 2`.
+    let mut p_minus_2 = p;
+    p_minus_2[0] -= 2;
     let mut p_plus_1 = p;
     p_plus_1[0] += 1;
     let mut two_255_minus_1 = [0xff; X25519_LEN];
@@ -184,7 +188,7 @@ fn xwing_public_key_import_requires_canonical_x25519() {
     assert!(parse_with_x25519(&p).is_err());
     assert!(parse_with_x25519(&p_plus_1).is_err());
     assert!(parse_with_x25519(&two_255_minus_1).is_err());
-    assert!(parse_with_x25519(&p_minus_1).is_ok());
+    assert!(parse_with_x25519(&p_minus_2).is_ok());
 
     // `p`'s low byte is 0xed, so a comparison that forgot to start from the
     // high byte still gets the four cases above right. These two do not.
@@ -197,16 +201,9 @@ fn xwing_public_key_import_requires_canonical_x25519() {
 }
 
 #[test]
-fn xwing_sealing_to_a_low_order_x25519_half_fails() {
-    let mut rng = ChaCha20Rng::seed_from_u64(33);
-    for u in CANONICAL_LOW_ORDER {
-        let pk = parse_with_x25519(&u_coordinate(u)).unwrap();
-        assert!(
-            seal::<XWing, TestDomain>(&pk, &vec![1, 2, 3], b"aad", &mut rng).is_err()
-        );
-    }
-    for u in NON_CANONICAL_LOW_ORDER {
-        assert!(parse_with_x25519(&u_coordinate(u)).is_err());
+fn xwing_public_key_import_rejects_low_order_x25519() {
+    for u in CANONICAL_LOW_ORDER.iter().chain(&NON_CANONICAL_LOW_ORDER) {
+        assert!(parse_with_x25519(&u_coordinate(u)).is_err(), "{u}");
     }
 }
 

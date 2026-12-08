@@ -56,6 +56,33 @@ const P25519: [u8; X25519_LEN] = {
     p
 };
 
+/// The canonical X25519 u-coordinates of order dividing 8 on the curve or its
+/// twist: `0`, `1`, the two order-8 points and `p - 1`. Any clamped scalar
+/// maps them to `0`.
+const LOW_ORDER_X25519: [[u8; X25519_LEN]; 5] = [
+    [0; X25519_LEN],
+    {
+        let mut u = [0; X25519_LEN];
+        u[0] = 1;
+        u
+    },
+    [
+        0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1,
+        0x9f, 0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62,
+        0x05, 0x16, 0x5f, 0x49, 0xb8, 0x00,
+    ],
+    [
+        0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1, 0x55, 0x9c,
+        0x83, 0xef, 0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c, 0x8e, 0x86, 0xd8, 0x22,
+        0x4e, 0xdd, 0xd0, 0x9f, 0x11, 0x57,
+    ],
+    {
+        let mut u = P25519;
+        u[0] -= 1;
+        u
+    },
+];
+
 // The wire sizes are fixed by draft-11; an upstream parameter change must
 // fail the build rather than the wire format.
 const _: () = {
@@ -70,21 +97,22 @@ const _: () = {
 
 const fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
 
-// Every secret this module holds or passes through wipes itself; a feature
-// that stops forwarding `zeroize` fails the build here. `Shake256Reader`
-// zeroes in its `Drop` too, but upstream gives it no marker to check.
+// The upstream types that hold secrets here wipe themselves only while their
+// `zeroize` feature is on; a manifest that drops it fails the build here.
+// `Shake256Reader` wipes under the same feature as `Shake256` but has no
+// marker of its own.
 const _: () = {
     assert_zeroize_on_drop::<Sha3_256>();
+    assert_zeroize_on_drop::<Shake256>();
     assert_zeroize_on_drop::<ml_kem_768::DecapsulationKey>();
     assert_zeroize_on_drop::<StaticSecret>();
     assert_zeroize_on_drop::<EphemeralSecret>();
     assert_zeroize_on_drop::<SharedSecret>();
-    assert_zeroize_on_drop::<XWingSecretKey>();
 };
 
-/// X-Wing KEM. `encap` and `decap` reject non-contributory X25519 results,
-/// which draft-11 does not, so a low-order `ct_X` or `pk_X` never seals or
-/// opens a note.
+/// X-Wing KEM. Two checks draft-11 does not make: public key import rejects
+/// a low-order `pk_X`, and `decap` rejects a low-order `ct_X`. Every key that
+/// imports encapsulates exactly as draft-11 does.
 pub struct XWing;
 
 /// X-Wing encapsulation key.
@@ -107,15 +135,16 @@ impl XWingPublicKey {
 }
 
 /// Parses the draft-11 encoding. Rejects a wrong length, an ML-KEM key that
-/// fails the FIPS 203 modulus check, and a non-canonical X25519 key
-/// (`u >= p`), whose bytes no honest recipient binds into the KDF.
+/// fails the FIPS 203 modulus check, a non-canonical X25519 key (`u >= p`),
+/// whose bytes no honest recipient binds into the KDF, and a low-order X25519
+/// key, whose shared secret is public.
 impl TryFrom<&[u8]> for XWingPublicKey {
     type Error = Error;
 
     fn try_from(bytes: &[u8]) -> Result<Self, Error> {
         let (pk_m, pk_x) = bytes.split_first_chunk::<ML_KEM_PK_LEN>().ok_or(Error)?;
         let pk_x: [u8; X25519_LEN] = pk_x.try_into().map_err(|_| Error)?;
-        if !is_canonical_x25519(&pk_x) {
+        if !is_canonical_x25519(&pk_x) || LOW_ORDER_X25519.contains(&pk_x) {
             return Err(Error);
         }
         let public_key_ml_kem =
@@ -151,6 +180,8 @@ impl XWingSecretKey {
         expansion.read(seed_ml_kem.as_mut_slice());
         expansion.read(secret_x25519.as_mut_slice());
 
+        // Both constructors take their seed by value; those stack copies are
+        // not wiped.
         let secret_key_x25519 = StaticSecret::from(*secret_x25519);
         Self {
             seed: Zeroizing::new(*seed),
@@ -228,8 +259,7 @@ impl Kem for XWing {
     const EPK_LEN: usize = XWING_EPK_LEN;
 
     /// Draws ML-KEM's `m` and then the X25519 ephemeral from `rng`, the
-    /// draft-11 `eseed[0..32] || eseed[32..64]` order. A non-contributory
-    /// X25519 result yields the all-zero secret, which `seal` rejects.
+    /// draft-11 `eseed[0..32] || eseed[32..64]` order.
     fn encap(
         rng: &mut impl CryptoRng,
         to: &Self::PublicKey,
@@ -244,24 +274,16 @@ impl Kem for XWing {
         let (ct_m_slot, ct_x_slot) = ct.split_at_mut(ML_KEM_CT_LEN);
         ct_m_slot.copy_from_slice(&ct_m);
         ct_x_slot.copy_from_slice(ct_x.as_bytes());
-        debug_assert!(
-            split_ciphertext(&ct)
-                .is_some_and(|(m, x)| m == ct_m.as_slice() && x == ct_x.as_bytes())
-        );
 
-        let shared = if shared_x25519.was_contributory() {
-            combine(
-                &shared_ml_kem,
-                shared_x25519.as_bytes(),
-                ct_x.as_bytes(),
-                to.public_key_x25519.as_bytes(),
-            )
-        } else {
-            [0u8; 32]
-        };
+        let shared = combine(
+            &shared_ml_kem,
+            shared_x25519.as_bytes(),
+            ct_x.as_bytes(),
+            to.public_key_x25519.as_bytes(),
+        );
         (
             XWingEncoding(Encoding::Ciphertext(ct)),
-            XWingSharedSecret(Zeroizing::new(shared)),
+            XWingSharedSecret(shared),
         )
     }
 
@@ -277,12 +299,12 @@ impl Kem for XWing {
             sk.secret_key_ml_kem
                 .decapsulate(Array::cast_from_core(ct_m)),
         );
-        Some(XWingSharedSecret(Zeroizing::new(combine(
+        Some(XWingSharedSecret(combine(
             &shared_ml_kem,
             shared_x25519.as_bytes(),
             ct_x,
             sk.public_key_x25519.as_bytes(),
-        ))))
+        )))
     }
 
     fn derive_pk(sk: &Self::SecretKey) -> Self::PublicKey {
@@ -305,22 +327,27 @@ fn split_ciphertext(ct: &[u8]) -> Option<(&[u8; ML_KEM_CT_LEN], &[u8; X25519_LEN
 }
 
 /// Draft-11 combiner: `SHA3-256(ss_M || ss_X || ct_X || pk_X || label)`.
-/// Each part is absorbed in place, so no buffer copies the secrets. The 134
-/// input bytes fit one SHA3-256 block.
+/// Each part is absorbed in place and the digest lands in a zeroizing
+/// buffer. The 134 input bytes fit one SHA3-256 block.
 fn combine(
     shared_ml_kem: &[u8],
     shared_x25519: &[u8; X25519_LEN],
     ciphertext_x25519: &[u8; X25519_LEN],
     public_x25519: &[u8; X25519_LEN],
-) -> [u8; 32] {
-    Sha3_256::new()
-        .chain_update(shared_ml_kem)
-        .chain_update(shared_x25519)
-        .chain_update(ciphertext_x25519)
-        .chain_update(public_x25519)
-        .chain_update(XWING_LABEL)
-        .finalize()
-        .into()
+) -> Zeroizing<[u8; 32]> {
+    let mut hasher = Sha3_256::new();
+    for part in [
+        shared_ml_kem,
+        shared_x25519,
+        ciphertext_x25519,
+        public_x25519,
+        &XWING_LABEL,
+    ] {
+        Update::update(&mut hasher, part);
+    }
+    let mut shared = Zeroizing::new([0u8; 32]);
+    hasher.finalize_into(Array::cast_from_core_mut(&mut shared));
+    shared
 }
 
 /// Whether little-endian `u` is below `p`, the only encoding X25519 produces.
