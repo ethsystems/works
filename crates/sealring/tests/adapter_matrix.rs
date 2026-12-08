@@ -8,13 +8,13 @@
 
 use ark_ff::PrimeField;
 use ark_grumpkin::Fr;
-use k256::elliptic_curve::Generate;
 use rand_chacha::ChaCha20Rng;
 use rand_core::{
     CryptoRng,
     SeedableRng,
 };
 use sealring::{
+    DeterministicKem,
     Grumpkin,
     K256,
     Kem,
@@ -48,7 +48,7 @@ impl MatrixKem for MockKem {
 
 impl MatrixKem for K256 {
     fn matrix_sk(rng: &mut impl CryptoRng) -> Self::SecretKey {
-        k256::SecretKey::generate_from_rng(rng)
+        K256::generate_sk(rng)
     }
 }
 

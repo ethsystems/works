@@ -1,6 +1,7 @@
 use core::fmt;
 
-/// Error returned when parsing bytes into a `SealedNote` fails.
+/// Error returned when parsing bytes into a `SealedNote` or a
+/// `MultiSealedNote` fails.
 ///
 /// Carries the rejected input so it is never silently dropped; the
 /// `FromUtf8Error` pattern.
@@ -16,6 +17,7 @@ enum ParseErrorKind {
     WrongVersion { expected: u8, actual: u8 },
     WrongKemId { expected: u8, actual: u8 },
     CtTooLong { max: usize, actual: usize },
+    SlotCount { max: u8, actual: u8 },
 }
 
 impl<B> ParseError<B> {
@@ -47,6 +49,13 @@ impl<B> ParseError<B> {
         }
     }
 
+    pub(crate) fn slot_count(input: B, max: u8, actual: u8) -> Self {
+        Self {
+            input,
+            kind: ParseErrorKind::SlotCount { max, actual },
+        }
+    }
+
     /// Returns the input that failed to parse.
     pub fn into_inner(self) -> B {
         self.input
@@ -73,6 +82,9 @@ impl<B> fmt::Display for ParseError<B> {
             }
             ParseErrorKind::CtTooLong { max, actual } => {
                 write!(f, "ciphertext too long: {actual} bytes exceeds max {max}")
+            }
+            ParseErrorKind::SlotCount { max, actual } => {
+                write!(f, "slot count {actual} outside 1..={max}")
             }
         }
     }
@@ -189,6 +201,12 @@ mod tests {
             err.to_string(),
             "ciphertext too long: 65537 bytes exceeds max 65536"
         );
+    }
+
+    #[test]
+    fn parse_error_display_slot_count() {
+        let err = ParseError::slot_count(vec![0u8], 16, 17);
+        assert_eq!(err.to_string(), "slot count 17 outside 1..=16");
     }
 
     #[test]

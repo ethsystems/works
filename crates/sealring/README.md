@@ -63,7 +63,20 @@ Batching alone is worth about 13% on k256 and nothing on x25519 or xwing, which 
 - every envelope carries a key-commitment tag (`commit`), a third HKDF-Expand output over the same transcript as the key and nonce. It commits to that transcript, not to the ciphertext the way CTX does, which is enough here because the AEAD tag already binds the ciphertext. ChaCha20-Poly1305 is not key-committing on its own, so one crafted ciphertext could otherwise open validly under two different recipients' keys to two different plaintexts, and a trial-decryption scanner would accept it automatically. `open` recomputes `commit` and compares it in constant time before the AEAD ever runs.
 - anonymous sender by design: there is no sender authentication anywhere in the envelope, and none is planned.
 - adapter correctness is enforced by a conformance test suite (`test-helpers` feature), not by trait bounds: garbage byte strings, low-order points, the identity point, and all-zero Diffie-Hellman outputs must all fail to decapsulate, and `derive_pk` must reproduce the public key belonging to a secret key. Third-party `Kem` implementations are expected to run it.
-- secret hygiene is not decorative: `SecretKey` and `SharedSecret` carry no `Debug`, `Clone`, or derived `PartialEq`; commit comparison and other secret-adjacent equality checks go through `subtle`; every `SharedSecret` is zeroized once consumed, including scanner scratch buffers, derived key material, and batch out-slots. The residues are upstream: `hkdf` 0.13 keeps the extracted PRK inside an HMAC state that has no `Zeroize` impl, so that copy lives until the allocation is reused; with `xwing`, `StaticSecret::from` and `DecapsulationKey::from_seed` take their seed by value and those stack copies are not wiped.
+- secret hygiene is not decorative: `SecretKey` and `SharedSecret` carry no `Debug`, `Clone`, or derived `PartialEq`; commit comparison and other secret-adjacent equality checks go through `subtle`; every `SharedSecret` is zeroized once consumed, including scanner scratch buffers, derived key material, and batch out-slots. The residues are upstream: `hkdf` 0.12 keeps the extracted PRK inside an HMAC state that has no `Zeroize` impl, so that copy lives until the allocation is reused; with `xwing`, `StaticSecret::from` and `DecapsulationKey::from_seed` take their seed by value and those stack copies are not wiped.
+
+## Suite v2: several readers
+
+`seal_multi` seals one note to `N` reader slots (`1..=16`); `open_slot` opens one. The caller supplies `esk`, the content key, and the empty-slot filler.
+
+```text
+[ 0x02 | kem_id | N | epk | slot_0 .. slot_{N-1} | ct ]
+slot_i = commit_i | ChaCha20-Poly1305(content_key)    (80 bytes; empty slot = filler)
+slot   info: lp(2) lp(kem_id) lp(N) lp(i) lp(tag) lp(context) lp(epk) lp(pk_i), salt "sealring/v2"
+payload info: lp(2) lp(kem_id) lp(N) lp(tag) lp(context) lp(epk), salt "sealring/v2/payload", IKM content_key
+```
+
+Vectors: `tests/golden/v2_*.hex`.
 
 <!-- ANCHOR_END: design -->
 
@@ -121,7 +134,7 @@ cargo run -p sealring --example seal_open --features x25519
 
 | feature | pulls in | notes |
 |---|---|---|
-| (default) | nothing | traits and suite v1 only; bring your own `Kem` |
+| (default) | nothing | traits and suites v1 and v2 only; bring your own `Kem` |
 | `k256` | k256 with `ecdh` | secp256k1, matches most consumers |
 | `x25519` | x25519-dalek | |
 | `grumpkin` | ark-grumpkin | heaviest adapter; duplicates the rand/digest stack because arkworks still sits on rand_core 0.6 and digest 0.10. The adapter never routes the caller's rng into arkworks: it draws raw bytes from `CryptoRng` and builds the scalar with `from_le_bytes_mod_order` |

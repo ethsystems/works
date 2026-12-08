@@ -3,13 +3,13 @@
 
 use ark_ff::PrimeField;
 use ark_grumpkin::Fr;
-use k256::elliptic_curve::Generate;
 use rand_chacha::ChaCha20Rng;
 use rand_core::{
     Rng,
     SeedableRng,
 };
 use sealring::{
+    DeterministicKem,
     Domain,
     Grumpkin,
     K256,
@@ -40,7 +40,7 @@ pub trait GenKeypair: Kem {
 
 impl GenKeypair for K256 {
     fn secret_key(rng: &mut ChaCha20Rng) -> Self::SecretKey {
-        k256::SecretKey::generate_from_rng(rng)
+        K256::generate_sk(rng)
     }
 }
 

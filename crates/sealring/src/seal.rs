@@ -75,7 +75,7 @@ impl Drop for Derived {
 
 /// Appends `field` to `out` as a u16 big-endian length prefix followed by
 /// its bytes.
-fn push_lp(out: &mut Vec<u8>, field: &[u8]) {
+pub(crate) fn push_lp(out: &mut Vec<u8>, field: &[u8]) {
     let len = u16::try_from(field.len()).expect("kdf info field longer than u16::MAX");
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(field);
@@ -132,10 +132,10 @@ pub(crate) fn kdf_info_for_test(
     info
 }
 
-/// Runs HKDF-SHA256 extract-then-expand over `shared` under `info` and
-/// splits the output into key, nonce, and commit tag.
-pub(crate) fn expand(shared: &[u8], info: &[u8]) -> Derived {
-    let hk = Hkdf::<Sha256>::new(Some(SALT), shared);
+/// Runs HKDF-SHA256 extract-then-expand over `shared` under `salt` and
+/// `info` and splits the output into key, nonce, and commit tag.
+pub(crate) fn expand(salt: &[u8], shared: &[u8], info: &[u8]) -> Derived {
+    let hk = Hkdf::<Sha256>::new(Some(salt), shared);
     let mut okm = [0u8; DERIVED_LEN];
     hk.expand(info, &mut okm)
         .expect("suite v1 derived length is within the HKDF-SHA256 output bound");
@@ -167,7 +167,7 @@ fn derive<S: Zeroize + AsRef<[u8]>>(
     let mut info_scratch =
         Vec::with_capacity(INFO_FIXED_LEN + tag.len() + epk.len() + pk_r.len());
     write_kdf_info(&mut info_scratch, VERSION, kem_id, tag, epk, pk_r);
-    let derived = expand(shared.as_ref(), &info_scratch);
+    let derived = expand(SALT, shared.as_ref(), &info_scratch);
     shared.zeroize();
     derived
 }
@@ -182,7 +182,7 @@ pub(crate) fn cipher_from(key: &[u8; KEY_LEN]) -> ChaCha20Poly1305 {
 }
 
 /// Constant-time test for an all-zero byte string.
-fn is_all_zero(bytes: &[u8]) -> bool {
+pub(crate) fn is_all_zero(bytes: &[u8]) -> bool {
     let mut residue = 0u8;
     for octet in bytes {
         residue |= octet;
@@ -217,21 +217,7 @@ pub fn seal<K: Kem, D: Domain>(
         pk_r_encoded.as_ref(),
     );
 
-    let mut note_bytes = Vec::new();
-    if D::encode_note(note, &mut note_bytes).is_err() {
-        note_bytes.zeroize();
-        return Err(SealError);
-    }
-    let cipher = cipher_from(&derived.key);
-    let encrypted = cipher.encrypt(
-        &Nonce::from(derived.nonce),
-        Payload {
-            msg: &note_bytes,
-            aad,
-        },
-    );
-    note_bytes.zeroize();
-    let ct = encrypted.map_err(|_| SealError)?;
+    let ct = encrypt_note::<D>(&derived, note, aad)?;
 
     let mut bytes = Vec::with_capacity(HEADER_LEN + K::EPK_LEN + COMMIT_LEN + ct.len());
     bytes.push(VERSION);
@@ -281,15 +267,41 @@ pub fn open<K: Kem, D: Domain, B: AsRef<[u8]>>(
         return Ok(None);
     }
 
-    let cipher = cipher_from(&derived.key);
-    let mut plaintext = cipher
-        .decrypt(
-            &Nonce::from(derived.nonce),
-            Payload {
-                msg: envelope.ct(),
-                aad,
-            },
-        )
+    decrypt_note::<D>(&derived, envelope.ct(), aad).map(Some)
+}
+
+/// Encodes `note` under domain `D` and encrypts it with `derived`'s key and
+/// nonce, binding `aad`. The plaintext encoding is wiped either way.
+pub(crate) fn encrypt_note<D: Domain>(
+    derived: &Derived,
+    note: &D::Note,
+    aad: &[u8],
+) -> Result<Vec<u8>, SealError> {
+    let mut note_bytes = Vec::new();
+    if D::encode_note(note, &mut note_bytes).is_err() {
+        note_bytes.zeroize();
+        return Err(SealError);
+    }
+    let encrypted = cipher_from(&derived.key).encrypt(
+        &Nonce::from(derived.nonce),
+        Payload {
+            msg: &note_bytes,
+            aad,
+        },
+    );
+    note_bytes.zeroize();
+    encrypted.map_err(|_| SealError)
+}
+
+/// Decrypts `ct` with `derived`'s key and nonce under `aad`, decodes the
+/// note under domain `D`, and checks it with [`Domain::verify`].
+pub(crate) fn decrypt_note<D: Domain>(
+    derived: &Derived,
+    ct: &[u8],
+    aad: &[u8],
+) -> Result<D::Note, OpenError> {
+    let mut plaintext = cipher_from(&derived.key)
+        .decrypt(&Nonce::from(derived.nonce), Payload { msg: ct, aad })
         .map_err(|_| OpenError::Aead)?;
 
     let decoded = D::decode_note(&plaintext);
@@ -299,8 +311,7 @@ pub fn open<K: Kem, D: Domain, B: AsRef<[u8]>>(
     if !D::verify(&note, aad) {
         return Err(OpenError::Verify);
     }
-
-    Ok(Some(note))
+    Ok(note)
 }
 
 #[cfg(test)]
