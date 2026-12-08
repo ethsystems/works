@@ -48,10 +48,11 @@ The scan loop is the other half. The obvious version is `for e in inbox { open(&
 
 | adapter | naive `open` loop | `scan` | `scan_parallel` |
 |---|---|---|---|
-| x25519 | 20.0 ms | 20.2 ms | 2.22 ms |
-| k256 | 22.6 ms | 21.2 ms | 2.40 ms |
+| x25519 | 21.1 ms | 21.3 ms | 3.64 ms |
+| k256 | 28.5 ms | 24.7 ms | 3.99 ms |
+| xwing | 59.9 ms | 59.6 ms | 7.82 ms |
 
-Batching alone is worth about 6% on k256 and nothing on x25519, which has no inversion to amortize; the parallel path is the ~9x. Reproduce with `cargo bench -p sealring --bench scan`.
+Batching alone is worth about 13% on k256 and nothing on x25519 or xwing, which have no inversion to amortize; the parallel path is the 6x to 8x. Reproduce with `cargo bench -p sealring --bench scan`.
 
 ## Design decisions
 
@@ -62,7 +63,7 @@ Batching alone is worth about 6% on k256 and nothing on x25519, which has no inv
 - every envelope carries a key-commitment tag (`commit`), a third HKDF-Expand output over the same transcript as the key and nonce. It commits to that transcript, not to the ciphertext the way CTX does, which is enough here because the AEAD tag already binds the ciphertext. ChaCha20-Poly1305 is not key-committing on its own, so one crafted ciphertext could otherwise open validly under two different recipients' keys to two different plaintexts, and a trial-decryption scanner would accept it automatically. `open` recomputes `commit` and compares it in constant time before the AEAD ever runs.
 - anonymous sender by design: there is no sender authentication anywhere in the envelope, and none is planned.
 - adapter correctness is enforced by a conformance test suite (`test-helpers` feature), not by trait bounds: garbage byte strings, low-order points, the identity point, and all-zero Diffie-Hellman outputs must all fail to decapsulate, and `derive_pk` must reproduce the public key belonging to a secret key. Third-party `Kem` implementations are expected to run it.
-- secret hygiene is not decorative: `SecretKey` and `SharedSecret` carry no `Debug`, `Clone`, or derived `PartialEq`; commit comparison and other secret-adjacent equality checks go through `subtle`; every `SharedSecret` is zeroized once consumed, including scanner scratch buffers, derived key material, and batch out-slots. One residue is upstream: `hkdf` 0.13 keeps the extracted PRK inside an HMAC state that has no `Zeroize` impl, so that copy lives until the allocation is reused.
+- secret hygiene is not decorative: `SecretKey` and `SharedSecret` carry no `Debug`, `Clone`, or derived `PartialEq`; commit comparison and other secret-adjacent equality checks go through `subtle`; every `SharedSecret` is zeroized once consumed, including scanner scratch buffers, derived key material, and batch out-slots. The residues are upstream: `hkdf` 0.13 keeps the extracted PRK inside an HMAC state that has no `Zeroize` impl, so that copy lives until the allocation is reused; with `xwing`, `StaticSecret::from` and `DecapsulationKey::from_seed` take their seed by value and those stack copies are not wiped.
 
 <!-- ANCHOR_END: design -->
 
@@ -124,7 +125,7 @@ cargo run -p sealring --example seal_open --features x25519
 | `k256` | k256 with `ecdh` | secp256k1, matches most consumers |
 | `x25519` | x25519-dalek | |
 | `grumpkin` | ark-grumpkin | heaviest adapter; duplicates the rand/digest stack because arkworks still sits on rand_core 0.6 and digest 0.10. The adapter never routes the caller's rng into arkworks: it draws raw bytes from `CryptoRng` and builds the scalar with `from_le_bytes_mod_order` |
-| `xwing` | ml-kem, x25519-dalek, sha3, shake | X-Wing (X25519 + ML-KEM-768) hybrid post-quantum KEM; 1120-byte epk, 1216-byte public key, 32-byte seed secret key |
+| `xwing` | ml-kem, x25519-dalek, sha3, shake | X-Wing (X25519 + ML-KEM-768) hybrid post-quantum KEM; 1120-byte epk, 1216-byte public key, 32-byte seed secret key. Confidentiality needs a break of both X25519 and ML-KEM-768; recipient privacy holds only while ML-KEM-768 does, because `ct_X` does not depend on the recipient |
 | `parallel` | rayon | chunked scan across the rayon thread pool, `Scanner::scan_parallel` |
 | `serde`, `wincode` | gated derives on `SealedNote` | rotortree pattern, serializes the byte string only |
 | `std` | forwards std to dependencies | |
