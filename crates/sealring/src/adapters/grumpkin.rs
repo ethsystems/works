@@ -158,6 +158,7 @@ impl Kem for Grumpkin {
 
     const KEM_ID: u8 = 0x03;
     const EPK_LEN: usize = GRUMPKIN_EPK_LEN;
+    const ENCODED_PK_LEN: usize = GRUMPKIN_EPK_LEN;
 
     /// An identity recipient key yields the all-zero shared secret, which
     /// [`seal`](crate::seal) rejects.

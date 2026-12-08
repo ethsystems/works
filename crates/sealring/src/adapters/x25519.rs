@@ -46,6 +46,7 @@ impl Kem for X25519 {
 
     const KEM_ID: u8 = 0x02;
     const EPK_LEN: usize = X25519_EPK_LEN;
+    const ENCODED_PK_LEN: usize = X25519_EPK_LEN;
 
     fn encap(
         rng: &mut impl CryptoRng,

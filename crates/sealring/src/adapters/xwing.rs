@@ -110,9 +110,10 @@ const _: () = {
     assert_zeroize_on_drop::<SharedSecret>();
 };
 
-/// X-Wing KEM. Two checks draft-11 does not make: public key import rejects
-/// a low-order `pk_X`, and `decap` rejects a low-order `ct_X`. Every key that
-/// imports encapsulates exactly as draft-11 does.
+/// X-Wing KEM. Three checks draft-11 does not make: public key import rejects
+/// a non-canonical `pk_X` (`u >= p`) and a low-order `pk_X`, and `decap`
+/// rejects a low-order `ct_X`. Every key that imports encapsulates exactly as
+/// draft-11 does.
 pub struct XWing;
 
 /// X-Wing encapsulation key.
@@ -240,6 +241,7 @@ impl Kem for XWing {
 
     const KEM_ID: u8 = 0x04;
     const EPK_LEN: usize = XWING_EPK_LEN;
+    const ENCODED_PK_LEN: usize = XWING_PK_LEN;
 
     /// Draws ML-KEM's `m` and then the X25519 ephemeral from `rng`, the
     /// draft-11 `eseed[0..32] || eseed[32..64]` order.

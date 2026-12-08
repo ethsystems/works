@@ -47,6 +47,7 @@ impl Kem for K256 {
 
     const KEM_ID: u8 = 0x01;
     const EPK_LEN: usize = K256_EPK_LEN;
+    const ENCODED_PK_LEN: usize = K256_EPK_LEN;
 
     fn encap(
         rng: &mut impl CryptoRng,

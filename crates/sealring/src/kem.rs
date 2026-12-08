@@ -28,6 +28,9 @@ pub trait Kem {
     /// Byte length of `Epk`.
     const EPK_LEN: usize;
 
+    /// Byte length of `EncodedPk`.
+    const ENCODED_PK_LEN: usize;
+
     /// Encapsulates a fresh shared secret to `to`, returning the ephemeral
     /// public key and the shared secret.
     fn encap(

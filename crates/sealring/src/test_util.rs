@@ -66,6 +66,7 @@ impl Kem for MockKem {
 
     const KEM_ID: u8 = 0xFF;
     const EPK_LEN: usize = 32;
+    const ENCODED_PK_LEN: usize = 32;
 
     fn encap(
         rng: &mut impl CryptoRng,
@@ -162,4 +163,5 @@ pub fn conformance_derive_pk_agrees<K: Kem>(pk: &K::PublicKey, sk: &K::SecretKey
         K::encode_pk(pk).as_ref(),
         "derive_pk must reproduce the public key belonging to sk"
     );
+    assert_eq!(K::encode_pk(pk).as_ref().len(), K::ENCODED_PK_LEN);
 }
