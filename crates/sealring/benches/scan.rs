@@ -36,7 +36,7 @@ const HIT_RATES: [f64; 2] = [0.0, 0.01];
 const GRUMPKIN_COUNTS: [usize; 1] = [1_024];
 
 /// X-Wing runs a full ML-KEM-768 decapsulation on every envelope, which
-/// puts a 16384-envelope scan at about 1.0 s per iteration, so it scans the
+/// puts a 16384-envelope scan at about 0.5 s per iteration, so it scans the
 /// small batch only.
 const XWING_COUNTS: [usize; 1] = [1_024];
 
