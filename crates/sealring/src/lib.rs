@@ -20,6 +20,10 @@ use {
     rand_chacha as _,
 };
 
+// version floor only; see Cargo.toml.
+#[cfg(any(feature = "x25519", feature = "xwing"))]
+use curve25519_dalek as _;
+
 mod domain;
 mod envelope;
 mod error;

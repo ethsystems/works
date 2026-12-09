@@ -91,6 +91,16 @@ jobs:
           echo "hack flags: $flags"
           # unquoted: the translator emits several arguments
           cargo hack nextest run -p "$CRATE" $flags --no-tests=pass
+      # cargo-hack drops its own --all-features run when hack.toml skips a
+      # feature, so targets needing every feature are covered here.
+      - name: All features
+        shell: bash
+        env:
+          CRATE: ${{ matrix.crate }}
+        run: |
+          set -euo pipefail
+          cargo nextest run -p "$CRATE" --all-features --no-tests=pass
+          cargo bench -p "$CRATE" --all-features --no-run
 
   # hack.toml skips the docs feature, so it is covered here instead.
   docs:

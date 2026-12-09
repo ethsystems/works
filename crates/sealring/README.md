@@ -48,11 +48,11 @@ The scan loop is the other half. The obvious version is `for e in inbox { open(&
 
 | adapter | naive `open` loop | `scan` | `scan_parallel` |
 |---|---|---|---|
-| x25519 | 21.1 ms | 21.3 ms | 3.64 ms |
-| k256 | 28.5 ms | 24.7 ms | 3.99 ms |
-| xwing | 59.9 ms | 59.6 ms | 7.82 ms |
+| x25519 | 22.0 ms | 21.7 ms | 3.78 ms |
+| k256 | 27.6 ms | 24.5 ms | 3.94 ms |
+| xwing | 32.1 ms | 32.7 ms | 4.79 ms |
 
-Batching alone is worth about 13% on k256 and nothing on x25519 or xwing, which have no inversion to amortize; the parallel path is the 6x to 8x. Reproduce with `cargo bench -p sealring --bench scan`.
+Batching alone is worth about 12% on k256 and nothing on x25519 or xwing, which have no inversion to amortize; the parallel path is the 6x to 7x. Reproduce with `cargo bench -p sealring --bench scan`.
 
 ## Design decisions
 
@@ -67,7 +67,7 @@ Batching alone is worth about 13% on k256 and nothing on x25519 or xwing, which 
 
 ## Suite v2: several readers
 
-`seal_multi` seals one note to `N` reader slots (`1..=16`); `open_slot` opens one. The caller supplies `esk`, the content key, and the empty-slot filler. v2 needs `DeterministicKem`, which only `K256` and `MockKem` implement.
+`seal_multi` seals one note to `N` reader slots (`1..=16`); `open_slot` opens one. The caller supplies `esk`, the content key, and the empty-slot filler. v2 needs `DeterministicKem`, which only `K256` and `MockKem` implement, so v2 notes are not post-quantum. X-Wing cannot implement it, because ML-KEM needs a ciphertext per reader.
 
 ```text
 [ 0x02 | kem_id | N | epk | slot_0 .. slot_{N-1} | payload_commit | ct ]
@@ -138,7 +138,7 @@ cargo run -p sealring --example seal_open --features x25519
 | `k256` | k256 with `ecdh` | secp256k1, matches most consumers |
 | `x25519` | x25519-dalek | |
 | `grumpkin` | ark-grumpkin | heaviest adapter; duplicates the rand/digest stack because arkworks still sits on rand_core 0.6 and digest 0.10. The adapter never routes the caller's rng into arkworks: it draws raw bytes from `CryptoRng` and builds the scalar with `from_le_bytes_mod_order` |
-| `xwing` | ml-kem, x25519-dalek, sha3, shake | X-Wing (X25519 + ML-KEM-768) hybrid post-quantum KEM; 1120-byte epk, 1216-byte public key, 32-byte seed secret key. Confidentiality needs a break of both X25519 and ML-KEM-768; recipient privacy holds only while ML-KEM-768 does, because `ct_X` does not depend on the recipient |
+| `xwing` | ml-kem, x25519-dalek, sha3, shake | X-Wing (X25519 + ML-KEM-768) hybrid post-quantum KEM; 1120-byte epk, 1216-byte public key, 32-byte seed secret key. Confidentiality needs a break of both X25519 and ML-KEM-768; recipient privacy is no stronger than ML-KEM-768 ciphertext anonymity (ANO-CCA), because `ct_X` does not depend on the recipient. That anonymity is proven for round-3 Kyber ([2022/1696](https://eprint.iacr.org/2022/1696)), not for FIPS 203 ML-KEM |
 | `parallel` | rayon | chunked scan across the rayon thread pool, `Scanner::scan_parallel` |
 | `serde`, `wincode` | gated derives on `SealedNote` | rotortree pattern, serializes the byte string only |
 | `std` | forwards std to dependencies | |
