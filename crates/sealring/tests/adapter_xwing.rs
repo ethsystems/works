@@ -377,5 +377,45 @@ fn xwing_dummy_multi_matches_a_real_envelope_and_never_opens() {
     let reader = f.readers[0].as_ref().unwrap();
     for slot in 0..MAX_SLOTS {
         assert_eq!(open_multi(reader, slot, &dummy), Ok(None));
+        // Each slot carries a real ciphertext, which random bytes would not
+        // be: an X25519 public key never sets its top bit.
+        let slot_epk = dummy.slot_epk(slot).unwrap();
+        assert!(slot_epk.iter().any(|&b| b != 0));
+        assert_eq!(slot_epk[XWing::EPK_LEN - 1] & 0x80, 0);
     }
+}
+
+#[test]
+fn xwing_seal_multi_with_no_empty_slot_opens_at_every_slot() {
+    let mut rng = ChaCha20Rng::seed_from_u64(90);
+    let readers = [(); 2].map(|()| Recipient::<XWing>::new(XWing::generate_sk(&mut rng)));
+    let note = vec![9u8, 8, 7];
+    let envelope = seal_multi::<XWing, TestDomain, 2>(
+        &XWing::generate_sk(&mut rng),
+        &[7u8; 32],
+        &[[0xF0u8; SLOT_LEN]; 2],
+        &readers.each_ref().map(|reader| Some(reader.public_key())),
+        &note,
+        MULTI_CONTEXT,
+        MULTI_AAD,
+    )
+    .unwrap();
+    for (own, reader) in (0u8..).zip(&readers) {
+        for slot in 0..2 {
+            let expected = (slot == own).then(|| note.clone());
+            assert_eq!(open_multi(reader, slot, &envelope), Ok(expected));
+        }
+    }
+}
+
+#[test]
+fn xwing_open_slot_gives_none_for_a_slot_moved_with_its_epk() {
+    let f = multi_fixture();
+    let reader = f.readers[0].as_ref().unwrap();
+    let mut bytes = f.envelope.as_bytes().to_vec();
+    let stride = XWing::EPK_LEN + SLOT_LEN;
+    // `epk_0 | slot_0` over `epk_1 | slot_1`.
+    bytes.copy_within(3..3 + stride, 3 + stride);
+    let moved = MultiSealedNote::<XWing, _>::parse(bytes).unwrap();
+    assert_eq!(open_multi(reader, 1, &moved), Ok(None));
 }

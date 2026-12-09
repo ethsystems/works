@@ -135,9 +135,15 @@ pub(crate) fn kdf_info_for_test(
 /// Runs HKDF-SHA256 extract-then-expand over `shared` under `salt` and
 /// `info` and splits the output into key, nonce, and commit tag.
 pub(crate) fn expand(salt: &[u8], shared: &[u8], info: &[u8]) -> Derived {
+    expand_parts(salt, shared, &[info])
+}
+
+/// [`expand`] with the info string given as the parts that concatenate to
+/// it, so a caller need not build it.
+pub(crate) fn expand_parts(salt: &[u8], shared: &[u8], info: &[&[u8]]) -> Derived {
     let hk = Hkdf::<Sha256>::new(Some(salt), shared);
     let mut okm = [0u8; DERIVED_LEN];
-    hk.expand(info, &mut okm)
+    hk.expand_multi_info(info, &mut okm)
         .expect("suite v1 derived length is within the HKDF-SHA256 output bound");
 
     let mut derived = Derived {
