@@ -109,7 +109,7 @@ pub trait DeterministicKem: Kem {
     /// # Panics
     ///
     /// When `epk` is not `SHARED_EPK_LEN + recipients.len() * SLOT_EPK_LEN`
-    /// bytes long.
+    /// bytes long, or `shared.len() != recipients.len()`.
     fn encap_multi(
         esk: &Self::SecretKey,
         recipients: &[Option<&Self::PublicKey>],
@@ -122,6 +122,7 @@ pub trait DeterministicKem: Kem {
                 "a kem with a per-slot epk part must override encap_multi"
             );
         };
+        assert_eq!(shared.len(), recipients.len());
         epk.copy_from_slice(Self::encode_pk(&Self::derive_pk(esk)).as_ref());
         for (recipient, secret) in recipients.iter().zip(shared) {
             *secret =

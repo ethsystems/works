@@ -208,6 +208,13 @@ pub fn conformance_encap_multi_agrees<K: DeterministicKem>(
         "an empty slot must get no shared secret"
     );
     let (epk_shared, slot_epks) = epk.split_at(K::SHARED_EPK_LEN);
+    if K::SLOT_EPK_LEN > 0 {
+        let empty_epk = &slot_epks[K::SLOT_EPK_LEN..2 * K::SLOT_EPK_LEN];
+        assert!(
+            empty_epk.iter().any(|&b| b != 0),
+            "an empty slot must carry a real epk"
+        );
+    }
     for (slot, sk) in [(0, readers[0]), (2, readers[1])] {
         let slot_epk = &slot_epks[slot * K::SLOT_EPK_LEN..][..K::SLOT_EPK_LEN];
         let expected = K::decap(sk, &[epk_shared, slot_epk].concat())

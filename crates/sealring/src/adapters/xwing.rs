@@ -311,7 +311,11 @@ impl DeterministicKem for XWing {
         shared: &mut [Option<Self::SharedSecret>],
     ) {
         assert_eq!(epk.len(), recipients.len() * XWING_EPK_LEN);
-        let own = Self::derive_pk(esk);
+        assert_eq!(shared.len(), recipients.len());
+        assert!(recipients.len() <= usize::from(u8::MAX) + 1);
+
+        // Derived only when a slot is empty.
+        let mut own = None;
         let eseeds = Hkdf::<Sha256>::new(Some(SALT_ESEED), esk.seed());
         let slots = recipients
             .iter()
@@ -322,7 +326,9 @@ impl DeterministicKem for XWing {
             eseeds
                 .expand(&[0, 1, slot], eseed.as_flattened_mut())
                 .expect("an eseed is within the HKDF-SHA256 output bound");
-            let (slot_ct, slot_secret) = encap_derand(recipient.unwrap_or(&own), &eseed);
+            let target = recipient
+                .unwrap_or_else(|| own.get_or_insert_with(|| Self::derive_pk(esk)));
+            let (slot_ct, slot_secret) = encap_derand(target, &eseed);
             ct.copy_from_slice(&slot_ct);
             *secret = recipient.map(|_| slot_secret);
         }

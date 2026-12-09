@@ -141,6 +141,7 @@ impl DeterministicKem for K256 {
         epk: &mut [u8],
         shared: &mut [Option<Self::SharedSecret>],
     ) {
+        assert_eq!(shared.len(), recipients.len());
         let scalar = esk.to_nonzero_scalar();
         // Point 0 is the ephemeral public key and the rest are the shared
         // points, so one field inversion normalizes all of them.
