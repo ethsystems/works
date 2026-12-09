@@ -259,7 +259,11 @@ impl Kem for XWing {
     ) -> (Self::Epk, Self::SharedSecret) {
         let mut eseed = Zeroizing::new(Eseed::default());
         rng.fill_bytes(eseed.as_flattened_mut());
-        encap_derand(to, &eseed)
+        let (ct, shared) = encap_derand(to, &eseed, true);
+        (
+            ct,
+            shared.expect("encap_derand was asked for the shared secret"),
+        )
     }
 
     /// The X25519 leg runs first: it is cheap, and whether `ct_X` is
@@ -303,7 +307,6 @@ impl DeterministicKem for XWing {
     /// HKDF-SHA256 derives from the seed of `esk` with info `lp(i)`. An
     /// empty slot encapsulates to the public key of `esk`, so it carries a
     /// real ciphertext; that public key itself must never reach the wire.
-    /// Nobody opens an empty slot, so its shared secret is never computed.
     fn encap_multi(
         esk: &Self::SecretKey,
         recipients: &[Option<&Self::PublicKey>],
@@ -325,73 +328,44 @@ impl DeterministicKem for XWing {
             eseeds
                 .expand(&[0, 1, slot], eseed.as_flattened_mut())
                 .expect("an eseed is within the HKDF-SHA256 output bound");
-            *secret = match recipient {
-                Some(pk) => {
-                    let (slot_ct, slot_secret) = encap_derand(pk, &eseed);
-                    ct.copy_from_slice(&slot_ct);
-                    Some(slot_secret)
-                }
-                None => {
-                    let own = own.get_or_insert_with(|| Self::derive_pk(esk));
-                    ct.copy_from_slice(&DerandCiphertext::new(own, &eseed).ct);
-                    None
-                }
-            };
+            let to = recipient
+                .unwrap_or_else(|| own.get_or_insert_with(|| Self::derive_pk(esk)));
+            let (slot_ct, slot_secret) = encap_derand(to, &eseed, recipient.is_some());
+            ct.copy_from_slice(&slot_ct);
+            *secret = slot_secret;
         }
     }
 }
 
-/// Draft-11 `EncapsulateDerand`.
+/// Draft-11 `EncapsulateDerand`. Without `with_secret` it stops at the
+/// ciphertext and skips the X25519 exchange and the combiner.
 fn encap_derand(
     to: &XWingPublicKey,
-    eseed: &Eseed,
-) -> ([u8; XWING_EPK_LEN], XWingSharedSecret) {
-    let DerandCiphertext {
-        ct,
-        ct_x,
-        shared_ml_kem,
-        ephemeral,
-    } = DerandCiphertext::new(to, eseed);
-    let shared_x25519 = ephemeral.diffie_hellman(&to.public_key_x25519);
-    let shared = combine(
-        &shared_ml_kem,
-        shared_x25519.as_bytes(),
-        ct_x.as_bytes(),
-        to.public_key_x25519.as_bytes(),
-    );
-    (ct, XWingSharedSecret(shared))
-}
+    [m, secret_x25519]: &Eseed,
+    with_secret: bool,
+) -> ([u8; XWING_EPK_LEN], Option<XWingSharedSecret>) {
+    let (ct_m, shared_ml_kem) = to
+        .public_key_ml_kem
+        .encapsulate_deterministic(Array::cast_from_core(m));
+    let shared_ml_kem = Zeroizing::new(shared_ml_kem);
+    let ephemeral = StaticSecret::from(*secret_x25519);
+    let ct_x = PublicKey::from(&ephemeral);
 
-/// Draft-11 `EncapsulateDerand` up to its ciphertext, with what the combiner
-/// still needs to turn it into a shared secret.
-struct DerandCiphertext {
-    /// `ct_M || ct_X`.
-    ct: [u8; XWING_EPK_LEN],
-    ct_x: PublicKey,
-    shared_ml_kem: Zeroizing<ml_kem::SharedKey>,
-    ephemeral: StaticSecret,
-}
+    let mut ct = [0u8; XWING_EPK_LEN];
+    let (ct_m_slot, ct_x_slot) = ct.split_at_mut(ML_KEM_CT_LEN);
+    ct_m_slot.copy_from_slice(&ct_m);
+    ct_x_slot.copy_from_slice(ct_x.as_bytes());
 
-impl DerandCiphertext {
-    fn new(to: &XWingPublicKey, [m, secret_x25519]: &Eseed) -> Self {
-        let (ct_m, shared_ml_kem) = to
-            .public_key_ml_kem
-            .encapsulate_deterministic(Array::cast_from_core(m));
-        let shared_ml_kem = Zeroizing::new(shared_ml_kem);
-        let ephemeral = StaticSecret::from(*secret_x25519);
-        let ct_x = PublicKey::from(&ephemeral);
-
-        let mut ct = [0u8; XWING_EPK_LEN];
-        let (ct_m_slot, ct_x_slot) = ct.split_at_mut(ML_KEM_CT_LEN);
-        ct_m_slot.copy_from_slice(&ct_m);
-        ct_x_slot.copy_from_slice(ct_x.as_bytes());
-        Self {
-            ct,
-            ct_x,
-            shared_ml_kem,
-            ephemeral,
-        }
-    }
+    let shared = with_secret.then(|| {
+        let shared_x25519 = ephemeral.diffie_hellman(&to.public_key_x25519);
+        XWingSharedSecret(combine(
+            &shared_ml_kem,
+            shared_x25519.as_bytes(),
+            ct_x.as_bytes(),
+            to.public_key_x25519.as_bytes(),
+        ))
+    });
+    (ct, shared)
 }
 
 /// Splits a wire ciphertext into `ct_M` and `ct_X`, or `None` for a wrong

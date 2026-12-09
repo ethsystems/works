@@ -28,13 +28,10 @@ pub trait Kem {
     /// Byte length of `Epk`.
     const EPK_LEN: usize;
 
-    /// Leading bytes of `Epk` that every reader slot of a suite v2 envelope
-    /// shares. The default suits a Diffie-Hellman KEM, whose one ephemeral
-    /// key serves every reader.
+    /// Leading bytes of `Epk` that every slot of a suite v2 envelope shares.
     const SHARED_EPK_LEN: usize = Self::EPK_LEN;
 
-    /// Trailing bytes of `Epk` that a suite v2 envelope carries once per
-    /// reader slot. `SHARED_EPK_LEN + SLOT_EPK_LEN` must equal `EPK_LEN`.
+    /// Trailing bytes of `Epk` that a suite v2 envelope carries per slot.
     const SLOT_EPK_LEN: usize = 0;
 
     /// Byte length of `EncodedPk`.
@@ -79,32 +76,25 @@ pub trait Kem {
     }
 }
 
-/// A [`Kem`] that encapsulates to several recipients as a pure function of
-/// an ephemeral secret key the caller holds.
+/// A [`Kem`] whose encapsulation is a pure function of the recipient and an
+/// ephemeral secret key the caller holds.
 ///
-/// Anyone who holds that key reproduces the same epk bytes and shared
-/// secrets, which is what [`seal_multi`](crate::seal_multi) needs to stay a
-/// pure function of its inputs.
+/// One ephemeral key then serves several recipients, and anyone who holds it
+/// reproduces the same shared secrets, which is what
+/// [`seal_multi`](crate::seal_multi) needs to stay a pure function of its
+/// inputs.
 pub trait DeterministicKem: Kem {
     /// Draws a secret key from `rng`.
     fn generate_sk(rng: &mut impl CryptoRng) -> Self::SecretKey;
 
-    /// Encapsulates under `esk` to each recipient.
+    /// Writes `epk_shared | epk_0 | .. | epk_{n-1}` to `epk`, and to `shared`
+    /// the secret of each `Some` recipient. A `None` recipient gives `None`, and
+    /// a `Some` recipient gives `None` when the exchange fails.
     ///
-    /// Writes `epk_shared | epk_0 | .. | epk_{n-1}` to `epk`:
-    /// [`SHARED_EPK_LEN`](Kem::SHARED_EPK_LEN) bytes, then
-    /// [`SLOT_EPK_LEN`](Kem::SLOT_EPK_LEN) bytes per recipient. Recipient `i`
-    /// decapsulates `epk_shared | epk_i`. `shared[i]` gets the shared secret
-    /// of a `Some` recipient, or `None` when the exchange fails, and `None`
-    /// for a `None` recipient, whose `epk_i` must still look like a real
-    /// one.
-    ///
-    /// The default is for a Diffie-Hellman KEM: `epk` is the encoded public
-    /// key of `esk`, and each secret comes from [`decap`](Kem::decap) against
-    /// the encoded recipient key. A KEM with a per-slot part must override
-    /// it, and so may one that can batch field inversions. An adapter proves
-    /// its override with `conformance_encap_multi_agrees` from the
-    /// `test-helpers` suite.
+    /// The default runs [`decap`](Kem::decap) against each encoded recipient
+    /// key; adapters that can batch field inversions override this. An
+    /// adapter proves its override with `conformance_encap_multi_agrees` from
+    /// the `test-helpers` suite.
     ///
     /// # Panics
     ///
