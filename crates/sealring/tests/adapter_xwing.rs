@@ -348,8 +348,6 @@ fn xwing_seal_multi_gives_every_slot_its_own_ciphertext() {
         assert!(!slot_epks[..slot].contains(slot_epk));
     }
 
-    // An empty slot encapsulates to the public key of esk, which stays off
-    // the wire.
     let esk_pk = XWing::derive_pk(&f.esk).to_bytes();
     let has = |part: &[u8]| f.envelope.as_bytes().windows(part.len()).any(|w| w == part);
     assert!(!has(&esk_pk[..PK_LEN - X25519_LEN]));
@@ -361,7 +359,6 @@ fn xwing_open_slot_fails_when_another_slot_epk_changes() {
     let f = multi_fixture();
     let reader = f.readers[0].as_ref().unwrap();
     let mut bytes = f.envelope.as_bytes().to_vec();
-    // The first byte of slot 1's epk part.
     bytes[3 + XWing::EPK_LEN + SLOT_LEN] ^= 1;
     let tampered = MultiSealedNote::<XWing, _>::parse(bytes).unwrap();
     assert_eq!(open_multi(reader, 0, &tampered), Err(OpenError::Aead));
@@ -377,8 +374,6 @@ fn xwing_dummy_multi_matches_a_real_envelope_and_never_opens() {
     let reader = f.readers[0].as_ref().unwrap();
     for slot in 0..MAX_SLOTS {
         assert_eq!(open_multi(reader, slot, &dummy), Ok(None));
-        // Each slot carries a real ciphertext, which random bytes would not
-        // be: an X25519 public key never sets its top bit.
         let slot_epk = dummy.slot_epk(slot).unwrap();
         assert!(slot_epk.iter().any(|&b| b != 0));
         assert_eq!(slot_epk[XWing::EPK_LEN - 1] & 0x80, 0);
@@ -414,7 +409,6 @@ fn xwing_open_slot_gives_none_for_a_slot_moved_with_its_epk() {
     let reader = f.readers[0].as_ref().unwrap();
     let mut bytes = f.envelope.as_bytes().to_vec();
     let stride = XWing::EPK_LEN + SLOT_LEN;
-    // `epk_0 | slot_0` over `epk_1 | slot_1`.
     bytes.copy_within(3..3 + stride, 3 + stride);
     let moved = MultiSealedNote::<XWing, _>::parse(bytes).unwrap();
     assert_eq!(open_multi(reader, 1, &moved), Ok(None));

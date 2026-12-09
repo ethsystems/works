@@ -7,21 +7,21 @@ use core::{
 
 #[cfg(not(feature = "std"))]
 use alloc::{
-    borrow::Cow,
     vec,
     vec::Vec,
 };
 #[cfg(feature = "std")]
 use std::{
-    borrow::Cow,
     vec,
     vec::Vec,
 };
 
 use chacha20poly1305::{
-    AeadInOut,
     Nonce,
-    Tag,
+    aead::{
+        Aead,
+        Payload,
+    },
 };
 use rand_core::CryptoRng;
 use sha2::{
@@ -29,10 +29,7 @@ use sha2::{
     Sha256,
 };
 use subtle::ConstantTimeEq;
-use zeroize::{
-    Zeroize,
-    Zeroizing,
-};
+use zeroize::Zeroize;
 
 use crate::{
     domain::Domain,
@@ -52,13 +49,13 @@ use crate::{
     },
     recipient::Recipient,
     seal::{
-        Derived,
         KEY_LEN,
         cipher_from,
         decrypt_note,
         encrypt_note,
-        expand_parts,
+        expand,
         is_all_zero,
+        push_lp,
         suite_asserts,
     },
 };
@@ -82,10 +79,6 @@ const SALT_SLOT: &[u8] = b"sealring/v2";
 /// HKDF-SHA256 salt for the payload key and nonce.
 const SALT_PAYLOAD: &[u8] = b"sealring/v2/payload";
 
-/// The most parts an envelope's epk bytes come in: the shared part, then one
-/// per slot.
-const EPK_PARTS: usize = 1 + MAX_SLOTS as usize;
-
 /// A suite v2 envelope: one note sealed to a fixed number of reader slots.
 ///
 /// Wire format: `version (1) | kem_id (1) | slots (1) | epk_shared
@@ -100,10 +93,9 @@ pub struct MultiSealedNote<K, B> {
 impl<K: Kem, B: AsRef<[u8]>> MultiSealedNote<K, B> {
     /// Validates the header and length of `bytes` and wraps them.
     pub fn parse(bytes: B) -> Result<Self, ParseError<B>> {
-        // Every envelope passes through here, so this covers the whole suite.
         const { epk_asserts::<K>() };
         let len = bytes.as_ref().len();
-        let one_slot_len = ct_start::<K>(1) + AEAD_TAG_LEN;
+        let one_slot_len = HEADER_LEN + K::EPK_LEN + SLOT_LEN + AEAD_TAG_LEN;
         if len < one_slot_len {
             return Err(ParseError::too_short(bytes, one_slot_len, len));
         }
@@ -160,32 +152,30 @@ impl<K: Kem, B: AsRef<[u8]>> MultiSealedNote<K, B> {
     /// The epk bytes only the slot at `index` carries, or `None` past the
     /// last slot. Empty for a KEM whose slots share one epk.
     pub fn slot_epk(&self, index: u8) -> Option<&[u8]> {
-        let start = self.slot_start(index)?;
+        if index >= self.slots() {
+            return None;
+        }
+        let start = ct_start::<K>(index) - COMMIT_LEN;
         Some(&self.bytes.as_ref()[start..start + K::SLOT_EPK_LEN])
     }
 
     /// The slot at `index`, or `None` past the last slot.
     pub fn slot(&self, index: u8) -> Option<&[u8; SLOT_LEN]> {
-        let start = self.slot_start(index)? + K::SLOT_EPK_LEN;
+        if index >= self.slots() {
+            return None;
+        }
+        let start = ct_start::<K>(index) - COMMIT_LEN + K::SLOT_EPK_LEN;
         self.bytes.as_ref()[start..].first_chunk()
     }
 
-    /// Offset of `epk_index | slot_index`, or `None` past the last slot.
-    fn slot_start(&self, index: u8) -> Option<usize> {
-        (index < self.slots()).then(|| {
-            HEADER_LEN + K::SHARED_EPK_LEN + usize::from(index) * slot_stride::<K>()
-        })
-    }
-
-    /// `epk_shared`, then the epk part of each slot: concatenated, the bytes
-    /// the payload key binds. Entries past the last slot are empty.
-    fn epk_parts(&self) -> [&[u8]; EPK_PARTS] {
-        let mut parts: [&[u8]; EPK_PARTS] = [&[]; EPK_PARTS];
-        parts[0] = self.epk();
-        for (part, index) in parts[1..].iter_mut().zip(0..self.slots()) {
-            *part = self.slot_epk(index).expect("index is below slots");
+    /// `epk_shared | epk_0 | .. | epk_{slots-1}`, the bytes the payload key
+    /// binds.
+    fn all_epks(&self) -> Vec<u8> {
+        let mut epks = self.epk().to_vec();
+        for part in (0..self.slots()).filter_map(|index| self.slot_epk(index)) {
+            epks.extend_from_slice(part);
         }
-        parts
+        epks
     }
 
     /// The commit tag of the payload key, which every slot's content key
@@ -230,98 +220,22 @@ const fn epk_asserts<K: Kem>() {
     );
 }
 
-/// Byte length of one reader slot on the wire: its epk part, then the slot.
-const fn slot_stride<K: Kem>() -> usize {
-    K::SLOT_EPK_LEN + SLOT_LEN
-}
-
 /// Offset of the payload ciphertext in an envelope with `slots` slots.
 fn ct_start<K: Kem>(slots: u8) -> usize {
-    HEADER_LEN + K::SHARED_EPK_LEN + usize::from(slots) * slot_stride::<K>() + COMMIT_LEN
+    HEADER_LEN
+        + K::SHARED_EPK_LEN
+        + usize::from(slots) * (K::SLOT_EPK_LEN + SLOT_LEN)
+        + COMMIT_LEN
 }
 
-/// The epk part of slot `slot` in `slot_epks`, the per-slot tail of what
-/// [`DeterministicKem::encap_multi`] writes.
-fn slot_epk_of<K: Kem>(slot_epks: &[u8], slot: usize) -> &[u8] {
-    &slot_epks[slot * K::SLOT_EPK_LEN..][..K::SLOT_EPK_LEN]
-}
-
-/// `epk_shared | epk_i`, what reader `i` decapsulates and its slot binds.
-/// Borrows when either part is empty.
-fn join_epk<'a>(shared: &'a [u8], slot: &'a [u8]) -> Cow<'a, [u8]> {
-    match (shared, slot) {
-        ([], epk) | (epk, []) => Cow::Borrowed(epk),
-        _ => Cow::Owned([shared, slot].concat()),
+/// Concatenates `fields`, each behind a u16 big-endian length prefix.
+fn kdf_info(fields: &[&[u8]]) -> Vec<u8> {
+    let len = fields.iter().map(|f| 2 + f.len()).sum();
+    let mut info = Vec::with_capacity(len);
+    for field in fields {
+        push_lp(&mut info, field);
     }
-}
-
-/// The u16 big-endian length prefix of a KDF info field `len` bytes long.
-fn lp(len: usize) -> [u8; 2] {
-    u16::try_from(len)
-        .expect("kdf info field longer than u16::MAX")
-        .to_be_bytes()
-}
-
-/// Derives the key, nonce, and commit tag of slot `slot` from `shared`.
-///
-/// The info is `lp(2) lp(kem_id) lp(slots) lp(slot) lp(tag) lp(context)
-/// lp(epk_shared | slot_epk) lp(pk)`, handed to HKDF in parts so that none of
-/// it is copied.
-fn derive_slot<K: Kem, D: Domain>(
-    shared: &[u8],
-    slots: u8,
-    slot: u8,
-    context: &[u8],
-    epk_shared: &[u8],
-    slot_epk: &[u8],
-    pk: &[u8],
-) -> Derived {
-    expand_parts(
-        SALT_SLOT,
-        shared,
-        &[
-            &[0, 1, VERSION, 0, 1, K::KEM_ID, 0, 1, slots, 0, 1, slot],
-            &lp(D::DOMAIN_TAG.len()),
-            D::DOMAIN_TAG.as_bytes(),
-            &lp(context.len()),
-            context,
-            &lp(epk_shared.len() + slot_epk.len()),
-            epk_shared,
-            slot_epk,
-            &lp(pk.len()),
-            pk,
-        ],
-    )
-}
-
-/// Derives the payload key, nonce, and commit tag from `content_key`.
-///
-/// The info is `lp(2) lp(kem_id) lp(slots) lp(tag) lp(context) lp(epks)`,
-/// where `epks` concatenate to `epk_shared | epk_0 | .. | epk_{slots-1}`. It
-/// is handed to HKDF in parts so that none of it is copied.
-fn derive_payload<K: Kem, D: Domain>(
-    content_key: &[u8],
-    slots: u8,
-    context: &[u8],
-    epks: &[&[u8]; EPK_PARTS],
-) -> Derived {
-    const FIXED_PARTS: usize = 6;
-    let head = [0, 1, VERSION, 0, 1, K::KEM_ID, 0, 1, slots];
-    let tag_len = lp(D::DOMAIN_TAG.len());
-    let context_len = lp(context.len());
-    let epks_len = lp(epks.iter().map(|part| part.len()).sum());
-
-    let mut parts: [&[u8]; FIXED_PARTS + EPK_PARTS] = [&[]; FIXED_PARTS + EPK_PARTS];
-    parts[..FIXED_PARTS].copy_from_slice(&[
-        &head,
-        &tag_len,
-        D::DOMAIN_TAG.as_bytes(),
-        &context_len,
-        context,
-        &epks_len,
-    ]);
-    parts[FIXED_PARTS..].copy_from_slice(epks);
-    expand_parts(SALT_PAYLOAD, content_key, &parts)
+    info
 }
 
 /// The aad of every slot's key wrap: `SHA-256(payload_commit || ct)`.
@@ -351,7 +265,7 @@ fn payload_hash(payload_commit: &[u8], ct: &[u8]) -> [u8; 32] {
 /// The payload commit makes the content key committing: a sender cannot hand
 /// two readers different content keys that both open the payload. Each slot
 /// also binds the payload, so a reader cannot rewrite the payload other
-/// readers see. The payload key binds every slot's epk bytes.
+/// readers see.
 ///
 /// # Security
 ///
@@ -391,61 +305,66 @@ pub fn seal_multi<K: DeterministicKem, D: Domain, const N: usize>(
     let mut shared: [Option<K::SharedSecret>; N] = [const { None }; N];
     K::encap_multi(esk, recipients, &mut epks, &mut shared);
     let (epk_shared, slot_epks) = epks.split_at(K::SHARED_EPK_LEN);
+    let mut slot_epks = slot_epks.chunks(K::SLOT_EPK_LEN.max(1));
+    let mut bytes = Vec::with_capacity(ct_start::<K>(slots));
+    bytes.extend_from_slice(&[VERSION, K::KEM_ID, slots]);
+    bytes.extend_from_slice(epk_shared);
 
-    let sealed = (|| {
-        let mut epk_parts: [&[u8]; EPK_PARTS] = [&[]; EPK_PARTS];
-        epk_parts[0] = &epks;
-        let payload = derive_payload::<K, D>(content_key, slots, context, &epk_parts);
+    let wrapped = (|| {
+        let info = kdf_info(&[
+            &[VERSION],
+            &[K::KEM_ID],
+            &[slots],
+            D::DOMAIN_TAG.as_bytes(),
+            context,
+            &epks,
+        ]);
+        let payload = expand(SALT_PAYLOAD, content_key, &info);
         let ct = encrypt_note::<D>(&payload, note, aad)?;
         let bound = payload_hash(&payload.commit, &ct);
-
-        let mut bytes = Vec::with_capacity(ct_start::<K>(slots) + ct.len());
-        bytes.extend_from_slice(&[VERSION, K::KEM_ID, slots]);
-        bytes.extend_from_slice(epk_shared);
-        for slot in 0..slots {
-            let index = usize::from(slot);
-            let slot_epk = slot_epk_of::<K>(slot_epks, index);
+        let slot_inputs = recipients.iter().zip(&shared).zip(filler);
+        for (slot, ((recipient, secret), fill)) in (0u8..).zip(slot_inputs) {
+            let slot_epk = slot_epks.next().unwrap_or_default();
             bytes.extend_from_slice(slot_epk);
-            match (recipients[index], &shared[index]) {
-                (None, _) if !is_all_zero(&filler[index]) => {
-                    bytes.extend_from_slice(&filler[index]);
-                }
+            match (recipient, secret) {
+                (None, _) if !is_all_zero(fill) => bytes.extend_from_slice(fill),
                 (Some(pk), Some(secret)) if !is_all_zero(secret.as_ref()) => {
-                    let derived = derive_slot::<K, D>(
-                        secret.as_ref(),
-                        slots,
-                        slot,
+                    let info = kdf_info(&[
+                        &[VERSION],
+                        &[K::KEM_ID],
+                        &[slots],
+                        &[slot],
+                        D::DOMAIN_TAG.as_bytes(),
                         context,
-                        epk_shared,
-                        slot_epk,
+                        &[epk_shared, slot_epk].concat(),
                         K::encode_pk(pk).as_ref(),
-                    );
-                    // Encrypted in place, so the content key is never
-                    // copied to the heap.
-                    let mut wrapped_key = Zeroizing::new(*content_key);
-                    let tag = cipher_from(&derived.key)
-                        .encrypt_inout_detached(
+                    ]);
+                    let derived = expand(SALT_SLOT, secret.as_ref(), &info);
+                    let wrapped_key = cipher_from(&derived.key)
+                        .encrypt(
                             &Nonce::from(derived.nonce),
-                            &bound,
-                            wrapped_key.as_mut_slice().into(),
+                            Payload {
+                                msg: content_key,
+                                aad: &bound,
+                            },
                         )
                         .map_err(|_| SealError)?;
                     bytes.extend_from_slice(&derived.commit);
-                    bytes.extend_from_slice(wrapped_key.as_slice());
-                    bytes.extend_from_slice(&tag);
+                    bytes.extend_from_slice(&wrapped_key);
                 }
                 _ => return Err(SealError),
             }
         }
         bytes.extend_from_slice(&payload.commit);
         bytes.extend_from_slice(&ct);
-        Ok(bytes)
+        Ok(())
     })();
     for secret in shared.iter_mut().flatten() {
         secret.zeroize();
     }
+    wrapped?;
 
-    MultiSealedNote::parse(sealed?).map_err(|_| SealError)
+    MultiSealedNote::parse(bytes).map_err(|_| SealError)
 }
 
 /// Opens slot `slot` of `envelope` for `recipient`, binding `context` and
@@ -476,47 +395,48 @@ pub fn open_slot<K: Kem, D: Domain, B: AsRef<[u8]>>(
     if context.len() > usize::from(u16::MAX) {
         return Ok(None);
     }
-    let epk = join_epk(envelope.epk(), slot_epk);
+    let epk = [envelope.epk(), slot_epk].concat();
     let Some(mut shared) = K::decap(recipient.secret_key(), &epk) else {
         return Ok(None);
     };
 
-    let derived = derive_slot::<K, D>(
-        shared.as_ref(),
-        envelope.slots(),
-        slot,
+    let info = kdf_info(&[
+        &[VERSION],
+        &[K::KEM_ID],
+        &[envelope.slots()],
+        &[slot],
+        D::DOMAIN_TAG.as_bytes(),
         context,
-        envelope.epk(),
-        slot_epk,
+        &epk,
         recipient.pk_encoded(),
-    );
+    ]);
+    let derived = expand(SALT_SLOT, shared.as_ref(), &info);
     shared.zeroize();
 
-    let (commit, wrapped) = sealed.split_at(COMMIT_LEN);
+    let (commit, wrapped_key) = sealed.split_at(COMMIT_LEN);
     if !bool::from(derived.commit.as_slice().ct_eq(commit)) {
         return Ok(None);
     }
-    let (wrapped_key, tag) = wrapped.split_at(KEY_LEN);
-    let tag = Tag::try_from(tag).expect("a slot ends in an AEAD tag");
-    // Decrypted in place, so the content key never reaches the heap.
-    let mut content_key = Zeroizing::new([0u8; KEY_LEN]);
-    content_key.copy_from_slice(wrapped_key);
-    cipher_from(&derived.key)
-        .decrypt_inout_detached(
+    let mut content_key = cipher_from(&derived.key)
+        .decrypt(
             &Nonce::from(derived.nonce),
-            &payload_hash(envelope.payload_commit(), envelope.ct()),
-            content_key.as_mut_slice().into(),
-            &tag,
+            Payload {
+                msg: wrapped_key,
+                aad: &payload_hash(envelope.payload_commit(), envelope.ct()),
+            },
         )
         .map_err(|_| OpenError::Aead)?;
 
-    let derived = derive_payload::<K, D>(
-        content_key.as_slice(),
-        envelope.slots(),
+    let info = kdf_info(&[
+        &[VERSION],
+        &[K::KEM_ID],
+        &[envelope.slots()],
+        D::DOMAIN_TAG.as_bytes(),
         context,
-        &envelope.epk_parts(),
-    );
-    drop(content_key);
+        &envelope.all_epks(),
+    ]);
+    let derived = expand(SALT_PAYLOAD, &content_key, &info);
+    content_key.zeroize();
     if !bool::from(derived.commit.as_slice().ct_eq(envelope.payload_commit())) {
         return Err(OpenError::Aead);
     }
@@ -532,9 +452,6 @@ pub fn open_slot<K: Kem, D: Domain, B: AsRef<[u8]>>(
 /// in place of the slots, the payload commit, and the ciphertext, so it
 /// cannot be told apart from one, and no slot opens.
 ///
-/// The ephemeral secret key is dropped here; it is wiped only if
-/// `K::SecretKey` wipes itself on drop.
-///
 /// Returns `Err(SealError)` when `slots` is outside `1..=MAX_SLOTS` or the
 /// ciphertext would exceed [`MAX_CT_LEN`](crate::MAX_CT_LEN).
 pub fn dummy_multi<K: DeterministicKem>(
@@ -547,26 +464,24 @@ pub fn dummy_multi<K: DeterministicKem>(
     }
     let count = usize::from(slots);
     let mut epks = vec![0u8; K::SHARED_EPK_LEN + count * K::SLOT_EPK_LEN];
-    let mut shared: [Option<K::SharedSecret>; MAX_SLOTS as usize] =
-        [const { None }; MAX_SLOTS as usize];
     K::encap_multi(
         &K::generate_sk(rng),
         &[None; MAX_SLOTS as usize][..count],
         &mut epks,
-        &mut shared[..count],
+        &mut [const { None }; MAX_SLOTS as usize][..count],
     );
     let (epk_shared, slot_epks) = epks.split_at(K::SHARED_EPK_LEN);
 
-    let slots_start = HEADER_LEN + K::SHARED_EPK_LEN;
     let mut bytes = vec![0u8; ct_start::<K>(slots) + plaintext_len + AEAD_TAG_LEN];
-    bytes[..HEADER_LEN].copy_from_slice(&[VERSION, K::KEM_ID, slots]);
-    bytes[HEADER_LEN..slots_start].copy_from_slice(epk_shared);
-    let (slot_region, tail) =
-        bytes[slots_start..].split_at_mut(count * slot_stride::<K>());
-    for (slot, chunk) in slot_region.chunks_exact_mut(slot_stride::<K>()).enumerate() {
-        let (epk_dst, slot_dst) = chunk.split_at_mut(K::SLOT_EPK_LEN);
-        epk_dst.copy_from_slice(slot_epk_of::<K>(slot_epks, slot));
-        rng.fill_bytes(slot_dst);
+    let (head, body) = bytes.split_at_mut(HEADER_LEN + K::SHARED_EPK_LEN);
+    head[..HEADER_LEN].copy_from_slice(&[VERSION, K::KEM_ID, slots]);
+    head[HEADER_LEN..].copy_from_slice(epk_shared);
+    let (slot_region, tail) = body.split_at_mut(count * (K::SLOT_EPK_LEN + SLOT_LEN));
+    let mut slot_epks = slot_epks.chunks(K::SLOT_EPK_LEN.max(1));
+    for slot in slot_region.chunks_mut(K::SLOT_EPK_LEN + SLOT_LEN) {
+        let (slot_epk, filler) = slot.split_at_mut(K::SLOT_EPK_LEN);
+        slot_epk.copy_from_slice(slot_epks.next().unwrap_or_default());
+        rng.fill_bytes(filler);
     }
     rng.fill_bytes(tail);
 
@@ -575,6 +490,17 @@ pub fn dummy_multi<K: DeterministicKem>(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(feature = "std"))]
+    use alloc::{
+        vec,
+        vec::Vec,
+    };
+    #[cfg(feature = "std")]
+    use std::{
+        vec,
+        vec::Vec,
+    };
+
     use rand_chacha::ChaCha20Rng;
     use rand_core::SeedableRng;
 
@@ -692,12 +618,15 @@ mod tests {
     fn reader_cannot_replace_the_payload() {
         // Reader 0 knows the content key and re-encrypts another note under it.
         let f = fixture();
-        let payload = derive_payload::<MockKem, TestDomain>(
-            &[7u8; 32],
-            3,
+        let info = kdf_info(&[
+            &[VERSION],
+            &[MockKem::KEM_ID],
+            &[3],
+            TestDomain::DOMAIN_TAG.as_bytes(),
             CONTEXT,
-            &f.envelope.epk_parts(),
-        );
+            f.envelope.epk(),
+        ]);
+        let payload = expand(SALT_PAYLOAD, &[7u8; 32], &info);
         let ct = encrypt_note::<TestDomain>(&payload, &vec![4, 5, 6], AAD).unwrap();
         let mut bytes = f.envelope.as_bytes().to_vec();
         bytes.truncate(ct_start::<MockKem>(3));

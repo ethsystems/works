@@ -29,7 +29,6 @@ k256 = { version = "0.14", default-features = false, features = ["ecdh", "arithm
 x25519-dalek = { version = "3.0", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"], optional = true }
 # Floor only: 5.1.0 fixes the AVX-512 IFMA backend.
 curve25519-dalek = { version = "5.1", default-features = false, optional = true }
-# hazmat: X-Wing in suite v2 calls `encapsulate_deterministic`.
 ml-kem = { version = "0.3.7", default-features = false, features = ["alloc", "zeroize", "hazmat"], optional = true }
 sha3 = { version = "0.12", default-features = false, features = ["zeroize"], optional = true }
 shake = { version = "0.1", default-features = false, features = ["zeroize"], optional = true }

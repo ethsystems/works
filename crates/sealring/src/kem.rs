@@ -122,7 +122,6 @@ pub trait DeterministicKem: Kem {
                 "a kem with a per-slot epk part must override encap_multi"
             );
         };
-        assert_eq!(epk.len(), Self::EPK_LEN);
         assert_eq!(shared.len(), recipients.len());
         epk.copy_from_slice(Self::encode_pk(&Self::derive_pk(esk)).as_ref());
         for (recipient, secret) in recipients.iter().zip(shared) {

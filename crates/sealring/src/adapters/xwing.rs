@@ -248,7 +248,6 @@ impl Kem for XWing {
 
     const KEM_ID: u8 = 0x04;
     const EPK_LEN: usize = XWING_EPK_LEN;
-    // ML-KEM has no ciphertext that several recipients can share.
     const SHARED_EPK_LEN: usize = 0;
     const SLOT_EPK_LEN: usize = XWING_EPK_LEN;
     const ENCODED_PK_LEN: usize = XWING_PK_LEN;
@@ -315,7 +314,6 @@ impl DeterministicKem for XWing {
         assert_eq!(shared.len(), recipients.len());
         assert!(recipients.len() <= usize::from(u8::MAX) + 1);
 
-        // Derived only when a slot is empty.
         let mut own = None;
         let eseeds = Hkdf::<Sha256>::new(Some(SALT_ESEED), esk.seed());
         let slots = recipients
@@ -380,7 +378,6 @@ impl DerandCiphertext {
             .public_key_ml_kem
             .encapsulate_deterministic(Array::cast_from_core(m));
         let shared_ml_kem = Zeroizing::new(shared_ml_kem);
-        // Taken by value; that stack copy is not wiped.
         let ephemeral = StaticSecret::from(*secret_x25519);
         let ct_x = PublicKey::from(&ephemeral);
 
