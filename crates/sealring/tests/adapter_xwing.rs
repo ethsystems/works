@@ -10,19 +10,28 @@ use rand_core::{
     TryRng,
 };
 use sealring::{
+    DeterministicKem,
     Kem,
+    MAX_SLOTS,
+    MultiSealedNote,
+    OpenError,
     Recipient,
+    SLOT_LEN,
     Scanner,
     XWing,
     adapters::xwing::{
         XWingPublicKey,
         XWingSecretKey,
     },
+    dummy_multi,
     open,
+    open_slot,
     seal,
+    seal_multi,
     test_util::{
         TestDomain,
         conformance_derive_pk_agrees,
+        conformance_encap_multi_agrees,
         conformance_garbage_fails,
         conformance_low_order_fails,
         conformance_roundtrip,
@@ -138,6 +147,8 @@ fn xwing_conformance_suite() {
     conformance_garbage_fails::<XWing>(&sk);
     conformance_roundtrip::<XWing>(&mut rng, &pk, &sk);
     conformance_derive_pk_agrees::<XWing>(&pk, &sk);
+    let readers = [XWing::generate_sk(&mut rng), XWing::generate_sk(&mut rng)];
+    conformance_encap_multi_agrees::<XWing>(&sk, [&readers[0], &readers[1]]);
 
     // A real ct_M, which would decapsulate fine, so `None` comes from the
     // low-order ct_X alone.
@@ -255,4 +266,116 @@ fn xwing_scanner_finds_its_note_among_foreign_ones() {
         .scan(&envelopes, aad)
         .collect();
     assert_eq!(found, vec![(6, Ok(vec![6]))]);
+}
+
+const SLOTS: usize = MAX_SLOTS as usize;
+const MULTI_CONTEXT: &[u8] = b"xwing-zone";
+const MULTI_AAD: &[u8] = b"xwing-multi-aad";
+
+struct MultiFixture {
+    esk: XWingSecretKey,
+    /// `readers[i]` holds slot `i`; every fourth slot is empty.
+    readers: [Option<Recipient<XWing>>; SLOTS],
+    note: Vec<u8>,
+    envelope: MultiSealedNote<XWing, Vec<u8>>,
+}
+
+fn multi_fixture() -> MultiFixture {
+    let mut rng = ChaCha20Rng::seed_from_u64(88);
+    let esk = XWing::generate_sk(&mut rng);
+    let readers: [_; SLOTS] = core::array::from_fn(|slot| {
+        (slot % 4 != 3).then(|| Recipient::new(XWing::generate_sk(&mut rng)))
+    });
+    let note = vec![1u8, 2, 3, 4, 5];
+    let envelope = seal_multi::<XWing, TestDomain, SLOTS>(
+        &esk,
+        &[7u8; 32],
+        &[[0xF0u8; SLOT_LEN]; SLOTS],
+        &readers
+            .each_ref()
+            .map(|reader| reader.as_ref().map(Recipient::public_key)),
+        &note,
+        MULTI_CONTEXT,
+        MULTI_AAD,
+    )
+    .unwrap();
+    MultiFixture {
+        esk,
+        readers,
+        note,
+        envelope,
+    }
+}
+
+fn open_multi(
+    reader: &Recipient<XWing>,
+    slot: u8,
+    envelope: &MultiSealedNote<XWing, Vec<u8>>,
+) -> Result<Option<Vec<u8>>, OpenError> {
+    open_slot::<XWing, TestDomain, _>(reader, slot, envelope, MULTI_CONTEXT, MULTI_AAD)
+}
+
+#[test]
+fn xwing_seal_multi_opens_at_every_filled_slot_and_no_other() {
+    let f = multi_fixture();
+    let stranger = Recipient::<XWing>::new(XWingSecretKey::from_seed(&[0x99; 32]));
+    for slot in 0..MAX_SLOTS {
+        assert_eq!(open_multi(&stranger, slot, &f.envelope), Ok(None));
+        for (own, reader) in (0u8..).zip(&f.readers) {
+            let Some(reader) = reader else { continue };
+            let expected = (slot == own).then(|| f.note.clone());
+            assert_eq!(open_multi(reader, slot, &f.envelope), Ok(expected));
+        }
+    }
+}
+
+#[test]
+fn xwing_seal_multi_gives_every_slot_its_own_ciphertext() {
+    let f = multi_fixture();
+    let ct_len = f.note.len() + 16;
+    assert_eq!(
+        f.envelope.as_bytes().len(),
+        3 + SLOTS * (XWing::EPK_LEN + SLOT_LEN) + 32 + ct_len
+    );
+    assert!(f.envelope.epk().is_empty());
+    assert_eq!(f.envelope.slot_epk(MAX_SLOTS), None);
+
+    let slot_epks: Vec<&[u8]> = (0..MAX_SLOTS)
+        .map(|slot| f.envelope.slot_epk(slot).unwrap())
+        .collect();
+    for (slot, slot_epk) in slot_epks.iter().enumerate() {
+        assert_eq!(slot_epk.len(), XWing::EPK_LEN);
+        assert!(!slot_epks[..slot].contains(slot_epk));
+    }
+
+    // An empty slot encapsulates to the public key of esk, which stays off
+    // the wire.
+    let esk_pk = XWing::derive_pk(&f.esk).to_bytes();
+    let has = |part: &[u8]| f.envelope.as_bytes().windows(part.len()).any(|w| w == part);
+    assert!(!has(&esk_pk[..PK_LEN - X25519_LEN]));
+    assert!(!has(&esk_pk[PK_LEN - X25519_LEN..]));
+}
+
+#[test]
+fn xwing_open_slot_fails_when_another_slot_epk_changes() {
+    let f = multi_fixture();
+    let reader = f.readers[0].as_ref().unwrap();
+    let mut bytes = f.envelope.as_bytes().to_vec();
+    // The first byte of slot 1's epk part.
+    bytes[3 + XWing::EPK_LEN + SLOT_LEN] ^= 1;
+    let tampered = MultiSealedNote::<XWing, _>::parse(bytes).unwrap();
+    assert_eq!(open_multi(reader, 0, &tampered), Err(OpenError::Aead));
+}
+
+#[test]
+fn xwing_dummy_multi_matches_a_real_envelope_and_never_opens() {
+    let f = multi_fixture();
+    let mut rng = ChaCha20Rng::seed_from_u64(89);
+    let dummy = dummy_multi::<XWing>(MAX_SLOTS, f.note.len(), &mut rng).unwrap();
+    assert_eq!(dummy.as_bytes().len(), f.envelope.as_bytes().len());
+    assert_eq!(dummy.as_bytes()[..3], f.envelope.as_bytes()[..3]);
+    let reader = f.readers[0].as_ref().unwrap();
+    for slot in 0..MAX_SLOTS {
+        assert_eq!(open_multi(reader, slot, &dummy), Ok(None));
+    }
 }

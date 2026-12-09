@@ -220,6 +220,15 @@ mod golden_xwing {
         decode_hex,
     };
 
+    /// Frozen suite v2 wire format for xwing: esk and the two reader secret
+    /// keys have the seeds with every byte `0x11`, `0x42`, and `0x43`. A
+    /// mismatch is a format break.
+    #[test]
+    fn v2_matches_frozen_vector() {
+        let expected = decode_hex(include_str!("golden/v2_xwing.hex"));
+        assert_eq!(super::v2_xwing(), expected);
+    }
+
     /// Frozen suite v1 wire format for xwing. A mismatch is a format break.
     #[test]
     fn matches_frozen_vector() {
@@ -252,6 +261,20 @@ fn v2_k256() -> Vec<u8> {
     v2_envelope::<sealring::K256>(&sk(0x11), [&readers[0], &readers[1]])
 }
 
+/// The xwing suite v2 golden envelope; see `golden_xwing::v2_matches_frozen_vector`.
+#[cfg(feature = "xwing")]
+fn v2_xwing() -> Vec<u8> {
+    use sealring::{
+        Kem,
+        XWing,
+        adapters::xwing::XWingSecretKey,
+    };
+
+    let sk = |byte| XWingSecretKey::from_seed(&[byte; 32]);
+    let readers = [0x42, 0x43].map(|byte| XWing::derive_pk(&sk(byte)));
+    v2_envelope::<XWing>(&sk(0x11), [&readers[0], &readers[1]])
+}
+
 /// Prints the current suite v1 wire-format hex for every adapter enabled in
 /// this build. Run with the target adapter's feature on, for example
 /// `cargo nextest run -p sealring --features k256,test-helpers,std --
@@ -269,6 +292,8 @@ fn golden_regen() {
     println!("v2_mockkem {}", encode_hex(&envelope));
     #[cfg(feature = "k256")]
     println!("v2_k256 {}", encode_hex(&v2_k256()));
+    #[cfg(feature = "xwing")]
+    println!("v2_xwing {}", encode_hex(&v2_xwing()));
 
     #[cfg(feature = "k256")]
     {
