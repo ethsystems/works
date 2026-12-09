@@ -3,14 +3,15 @@
 
 use core::fmt;
 
+use hkdf::Hkdf;
 use ml_kem::{
     Decapsulate,
-    Encapsulate,
     KeyExport,
     array::Array,
     ml_kem_768,
 };
 use rand_core::CryptoRng;
+use sha2::Sha256;
 use sha3::{
     Digest,
     Sha3_256,
@@ -22,7 +23,6 @@ use shake::{
     XofReader,
 };
 use x25519_dalek::{
-    EphemeralSecret,
     PublicKey,
     SharedSecret,
     StaticSecret,
@@ -33,7 +33,10 @@ use zeroize::{
     Zeroizing,
 };
 
-use crate::kem::Kem;
+use crate::kem::{
+    DeterministicKem,
+    Kem,
+};
 
 /// Wire ciphertext: `ct_M (1088) || ct_X (32)`.
 const XWING_EPK_LEN: usize = 1120;
@@ -43,6 +46,11 @@ const XWING_PK_LEN: usize = 1216;
 const XWING_SEED_LEN: usize = 32;
 /// Combiner domain separator, `5c2e2f2f5e5c`.
 const XWING_LABEL: [u8; 6] = *b"\\.//^\\";
+/// HKDF-SHA256 salt for the `eseed` of each slot of a suite v2 envelope.
+const SALT_ESEED: &[u8] = b"sealring/v2/eseed";
+
+/// Draft-11 `eseed`: ML-KEM's `m`, then the X25519 ephemeral secret.
+type Eseed = [[u8; 32]; 2];
 
 const X25519_LEN: usize = 32;
 const ML_KEM_CT_LEN: usize = XWING_EPK_LEN - X25519_LEN;
@@ -106,7 +114,6 @@ const _: () = {
     assert_zeroize_on_drop::<Shake256>();
     assert_zeroize_on_drop::<ml_kem_768::DecapsulationKey>();
     assert_zeroize_on_drop::<StaticSecret>();
-    assert_zeroize_on_drop::<EphemeralSecret>();
     assert_zeroize_on_drop::<SharedSecret>();
 };
 
@@ -241,32 +248,22 @@ impl Kem for XWing {
 
     const KEM_ID: u8 = 0x04;
     const EPK_LEN: usize = XWING_EPK_LEN;
+    const SHARED_EPK_LEN: usize = 0;
+    const SLOT_EPK_LEN: usize = XWING_EPK_LEN;
     const ENCODED_PK_LEN: usize = XWING_PK_LEN;
 
-    /// Draws ML-KEM's `m` and then the X25519 ephemeral from `rng`, the
-    /// draft-11 `eseed[0..32] || eseed[32..64]` order.
+    /// Draws the 64-byte draft-11 `eseed` from `rng`.
     fn encap(
         rng: &mut impl CryptoRng,
         to: &Self::PublicKey,
     ) -> (Self::Epk, Self::SharedSecret) {
-        let (ct_m, shared_ml_kem) = to.public_key_ml_kem.encapsulate_with_rng(rng);
-        let shared_ml_kem = Zeroizing::new(shared_ml_kem);
-        let ephemeral = EphemeralSecret::random_from_rng(rng);
-        let ct_x = PublicKey::from(&ephemeral);
-        let shared_x25519 = ephemeral.diffie_hellman(&to.public_key_x25519);
-
-        let mut ct = [0u8; XWING_EPK_LEN];
-        let (ct_m_slot, ct_x_slot) = ct.split_at_mut(ML_KEM_CT_LEN);
-        ct_m_slot.copy_from_slice(&ct_m);
-        ct_x_slot.copy_from_slice(ct_x.as_bytes());
-
-        let shared = combine(
-            &shared_ml_kem,
-            shared_x25519.as_bytes(),
-            ct_x.as_bytes(),
-            to.public_key_x25519.as_bytes(),
-        );
-        (ct, XWingSharedSecret(shared))
+        let mut eseed = Zeroizing::new(Eseed::default());
+        rng.fill_bytes(eseed.as_flattened_mut());
+        let (ct, shared) = encap_derand(to, &eseed, true);
+        (
+            ct,
+            shared.expect("encap_derand was asked for the shared secret"),
+        )
     }
 
     /// The X25519 leg runs first: it is cheap, and whether `ct_X` is
@@ -299,6 +296,76 @@ impl Kem for XWing {
     fn encode_pk(pk: &Self::PublicKey) -> Self::EncodedPk {
         pk.to_bytes()
     }
+}
+
+impl DeterministicKem for XWing {
+    fn generate_sk(rng: &mut impl CryptoRng) -> Self::SecretKey {
+        XWingSecretKey::generate(rng)
+    }
+
+    /// Slot `i` is draft-11 `EncapsulateDerand` under `eseed_i`, which
+    /// HKDF-SHA256 derives from the seed of `esk` with info `lp(i)`. An
+    /// empty slot encapsulates to the public key of `esk`, so it carries a
+    /// real ciphertext; that public key itself must never reach the wire.
+    fn encap_multi(
+        esk: &Self::SecretKey,
+        recipients: &[Option<&Self::PublicKey>],
+        epk: &mut [u8],
+        shared: &mut [Option<Self::SharedSecret>],
+    ) {
+        assert_eq!(epk.len(), recipients.len() * XWING_EPK_LEN);
+        assert_eq!(shared.len(), recipients.len());
+        assert!(recipients.len() <= usize::from(u8::MAX) + 1);
+
+        let mut own = None;
+        let eseeds = Hkdf::<Sha256>::new(Some(SALT_ESEED), esk.seed());
+        let slots = recipients
+            .iter()
+            .zip(epk.chunks_exact_mut(XWING_EPK_LEN))
+            .zip(shared);
+        for (slot, ((recipient, ct), secret)) in (0..=u8::MAX).zip(slots) {
+            let mut eseed = Zeroizing::new(Eseed::default());
+            eseeds
+                .expand(&[0, 1, slot], eseed.as_flattened_mut())
+                .expect("an eseed is within the HKDF-SHA256 output bound");
+            let to = recipient
+                .unwrap_or_else(|| own.get_or_insert_with(|| Self::derive_pk(esk)));
+            let (slot_ct, slot_secret) = encap_derand(to, &eseed, recipient.is_some());
+            ct.copy_from_slice(&slot_ct);
+            *secret = slot_secret;
+        }
+    }
+}
+
+/// Draft-11 `EncapsulateDerand`. Without `with_secret` it stops at the
+/// ciphertext and skips the X25519 exchange and the combiner.
+fn encap_derand(
+    to: &XWingPublicKey,
+    [m, secret_x25519]: &Eseed,
+    with_secret: bool,
+) -> ([u8; XWING_EPK_LEN], Option<XWingSharedSecret>) {
+    let (ct_m, shared_ml_kem) = to
+        .public_key_ml_kem
+        .encapsulate_deterministic(Array::cast_from_core(m));
+    let shared_ml_kem = Zeroizing::new(shared_ml_kem);
+    let ephemeral = StaticSecret::from(*secret_x25519);
+    let ct_x = PublicKey::from(&ephemeral);
+
+    let mut ct = [0u8; XWING_EPK_LEN];
+    let (ct_m_slot, ct_x_slot) = ct.split_at_mut(ML_KEM_CT_LEN);
+    ct_m_slot.copy_from_slice(&ct_m);
+    ct_x_slot.copy_from_slice(ct_x.as_bytes());
+
+    let shared = with_secret.then(|| {
+        let shared_x25519 = ephemeral.diffie_hellman(&to.public_key_x25519);
+        XWingSharedSecret(combine(
+            &shared_ml_kem,
+            shared_x25519.as_bytes(),
+            ct_x.as_bytes(),
+            to.public_key_x25519.as_bytes(),
+        ))
+    });
+    (ct, shared)
 }
 
 /// Splits a wire ciphertext into `ct_M` and `ct_X`, or `None` for a wrong

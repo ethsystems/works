@@ -67,13 +67,16 @@ Batching alone is worth about 12% on k256 and nothing on x25519 or xwing, which 
 
 ## Suite v2: several readers
 
-`seal_multi` seals one note to `N` reader slots (`1..=16`); `open_slot` opens one. The caller supplies `esk`, the content key, and the empty-slot filler. v2 needs `DeterministicKem`, which only `K256` and `MockKem` implement, so v2 notes are not post-quantum. X-Wing cannot implement it, because ML-KEM needs a ciphertext per reader.
+`seal_multi` seals one note to `N` reader slots (`1..=16`); `open_slot` opens one. The caller supplies `esk`, the content key, and the empty-slot filler. v2 needs `DeterministicKem`, which `K256`, `XWing`, and `MockKem` implement.
 
 ```text
-[ 0x02 | kem_id | N | epk | slot_0 .. slot_{N-1} | payload_commit | ct ]
+[ 0x02 | kem_id | N | epk_shared | (epk_i | slot_i) x N | payload_commit | ct ]
 slot_i = commit_i | ChaCha20-Poly1305(content_key, aad = SHA-256(payload_commit | ct))    (80 bytes; empty slot = filler)
-slot   info: lp(2) lp(kem_id) lp(N) lp(i) lp(tag) lp(context) lp(epk) lp(pk_i), salt "sealring/v2"
-payload info: lp(2) lp(kem_id) lp(N) lp(tag) lp(context) lp(epk), salt "sealring/v2/payload", IKM content_key
+slot   info: lp(2) lp(kem_id) lp(N) lp(i) lp(tag) lp(context) lp(epk_shared | epk_i) lp(pk_i), salt "sealring/v2"
+payload info: lp(2) lp(kem_id) lp(N) lp(tag) lp(context) lp(epk_shared | epk_0 | .. | epk_{N-1}), salt "sealring/v2/payload", IKM content_key
+k256:  epk_shared = pk(esk) (33 bytes); epk_i is empty
+xwing: epk_shared is empty; epk_i = EncapsulateDerand(pk_i, eseed_i) (1120 bytes); an empty slot uses pk(esk) for pk_i
+       eseed_i = HKDF-SHA256(salt "sealring/v2/eseed", IKM seed(esk), info lp(i)) (64 bytes)
 ```
 
 Vectors: `tests/golden/v2_*.hex`.

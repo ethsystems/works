@@ -220,6 +220,21 @@ mod golden_xwing {
         decode_hex,
     };
 
+    /// Frozen suite v2 wire format for xwing: esk and the two reader secret
+    /// keys have the seeds with every byte `0x11`, `0x42`, and `0x43`. A
+    /// mismatch is a format break.
+    #[test]
+    fn v2_matches_frozen_vector() {
+        let expected = decode_hex(include_str!("golden/v2_xwing.hex"));
+        assert_eq!(v2_envelope(), expected);
+    }
+
+    pub fn v2_envelope() -> Vec<u8> {
+        let sk = |byte| XWingSecretKey::from_seed(&[byte; 32]);
+        let readers = [0x42, 0x43].map(|byte| XWing::derive_pk(&sk(byte)));
+        super::v2_envelope::<XWing>(&sk(0x11), [&readers[0], &readers[1]])
+    }
+
     /// Frozen suite v1 wire format for xwing. A mismatch is a format break.
     #[test]
     fn matches_frozen_vector() {
@@ -269,6 +284,8 @@ fn golden_regen() {
     println!("v2_mockkem {}", encode_hex(&envelope));
     #[cfg(feature = "k256")]
     println!("v2_k256 {}", encode_hex(&v2_k256()));
+    #[cfg(feature = "xwing")]
+    println!("v2_xwing {}", encode_hex(&golden_xwing::v2_envelope()));
 
     #[cfg(feature = "k256")]
     {

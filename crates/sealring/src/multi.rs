@@ -75,8 +75,8 @@ const SALT_PAYLOAD: &[u8] = b"sealring/v2/payload";
 
 /// A suite v2 envelope: one note sealed to a fixed number of reader slots.
 ///
-/// Wire format: `version (1) | kem_id (1) | slots (1) | epk (EPK_LEN) |
-/// slot_0 .. slot_{slots-1} (SLOT_LEN each) | payload_commit (32) | ct`. Like
+/// Wire format: `version (1) | kem_id (1) | slots (1) | epk_shared |
+/// (epk_i | slot_i (SLOT_LEN)) x slots | payload_commit (32) | ct`. Like
 /// [`SealedNote`](crate::SealedNote), parsing checks structure only.
 pub struct MultiSealedNote<K, B> {
     bytes: B,
@@ -86,6 +86,13 @@ pub struct MultiSealedNote<K, B> {
 impl<K: Kem, B: AsRef<[u8]>> MultiSealedNote<K, B> {
     /// Validates the header and length of `bytes` and wraps them.
     pub fn parse(bytes: B) -> Result<Self, ParseError<B>> {
+        const {
+            assert!(K::SHARED_EPK_LEN + K::SLOT_EPK_LEN == K::EPK_LEN);
+            assert!(
+                K::SHARED_EPK_LEN + MAX_SLOTS as usize * K::SLOT_EPK_LEN
+                    <= u16::MAX as usize
+            );
+        };
         let len = bytes.as_ref().len();
         let one_slot_len = HEADER_LEN + K::EPK_LEN + SLOT_LEN + AEAD_TAG_LEN;
         if len < one_slot_len {
@@ -135,9 +142,18 @@ impl<K: Kem, B: AsRef<[u8]>> MultiSealedNote<K, B> {
         self.bytes.as_ref()[2]
     }
 
-    /// The ephemeral public key every slot shares.
+    /// The epk bytes every slot shares.
     pub fn epk(&self) -> &[u8] {
-        &self.bytes.as_ref()[HEADER_LEN..HEADER_LEN + K::EPK_LEN]
+        &self.bytes.as_ref()[HEADER_LEN..HEADER_LEN + K::SHARED_EPK_LEN]
+    }
+
+    /// The epk bytes of the slot at `index`, or `None` past the last slot.
+    pub fn slot_epk(&self, index: u8) -> Option<&[u8]> {
+        if index >= self.slots() {
+            return None;
+        }
+        let start = ct_start::<K>(index) - COMMIT_LEN;
+        Some(&self.bytes.as_ref()[start..start + K::SLOT_EPK_LEN])
     }
 
     /// The slot at `index`, or `None` past the last slot.
@@ -145,8 +161,17 @@ impl<K: Kem, B: AsRef<[u8]>> MultiSealedNote<K, B> {
         if index >= self.slots() {
             return None;
         }
-        let start = HEADER_LEN + K::EPK_LEN + usize::from(index) * SLOT_LEN;
+        let start = ct_start::<K>(index) - COMMIT_LEN + K::SLOT_EPK_LEN;
         self.bytes.as_ref()[start..].first_chunk()
+    }
+
+    /// `epk_shared | epk_0 | .. | epk_{slots-1}`.
+    fn all_epks(&self) -> Vec<u8> {
+        let mut epks = self.epk().to_vec();
+        for part in (0..self.slots()).filter_map(|index| self.slot_epk(index)) {
+            epks.extend_from_slice(part);
+        }
+        epks
     }
 
     /// The commit tag of the payload key, which every slot's content key
@@ -179,7 +204,10 @@ impl<K, B: AsRef<[u8]>> fmt::Debug for MultiSealedNote<K, B> {
 
 /// Offset of the payload ciphertext in an envelope with `slots` slots.
 fn ct_start<K: Kem>(slots: u8) -> usize {
-    HEADER_LEN + K::EPK_LEN + usize::from(slots) * SLOT_LEN + COMMIT_LEN
+    HEADER_LEN
+        + K::SHARED_EPK_LEN
+        + usize::from(slots) * (K::SLOT_EPK_LEN + SLOT_LEN)
+        + COMMIT_LEN
 }
 
 /// Concatenates `fields`, each behind a u16 big-endian length prefix.
@@ -255,29 +283,31 @@ pub fn seal_multi<K: DeterministicKem, D: Domain, const N: usize>(
         return Err(SealError);
     }
 
-    let (epk, mut shared) = K::encap_multi(esk, recipients);
-    let epk = epk.as_ref();
+    let mut epks = [0u8].repeat(K::SHARED_EPK_LEN + N * K::SLOT_EPK_LEN);
+    let mut shared: [Option<K::SharedSecret>; N] = [const { None }; N];
+    K::encap_multi(esk, recipients, &mut epks, &mut shared);
+    let (epk_shared, slot_epks) = epks.split_at(K::SHARED_EPK_LEN);
+    let mut slot_epks = slot_epks.chunks(K::SLOT_EPK_LEN.max(1));
     let mut bytes = Vec::with_capacity(ct_start::<K>(slots));
     bytes.extend_from_slice(&[VERSION, K::KEM_ID, slots]);
-    bytes.extend_from_slice(epk);
+    bytes.extend_from_slice(epk_shared);
 
     let wrapped = (|| {
-        if epk.len() != K::EPK_LEN {
-            return Err(SealError);
-        }
         let info = kdf_info(&[
             &[VERSION],
             &[K::KEM_ID],
             &[slots],
             D::DOMAIN_TAG.as_bytes(),
             context,
-            epk,
+            &epks,
         ]);
         let payload = expand(SALT_PAYLOAD, content_key, &info);
         let ct = encrypt_note::<D>(&payload, note, aad)?;
         let bound = payload_hash(&payload.commit, &ct);
         let slot_inputs = recipients.iter().zip(&shared).zip(filler);
         for (slot, ((recipient, secret), fill)) in (0u8..).zip(slot_inputs) {
+            let slot_epk = slot_epks.next().unwrap_or_default();
+            bytes.extend_from_slice(slot_epk);
             match (recipient, secret) {
                 (None, _) if !is_all_zero(fill) => bytes.extend_from_slice(fill),
                 (Some(pk), Some(secret)) if !is_all_zero(secret.as_ref()) => {
@@ -288,7 +318,7 @@ pub fn seal_multi<K: DeterministicKem, D: Domain, const N: usize>(
                         &[slot],
                         D::DOMAIN_TAG.as_bytes(),
                         context,
-                        epk,
+                        &[epk_shared, slot_epk].concat(),
                         K::encode_pk(pk).as_ref(),
                     ]);
                     let derived = expand(SALT_SLOT, secret.as_ref(), &info);
@@ -339,14 +369,16 @@ pub fn open_slot<K: Kem, D: Domain, B: AsRef<[u8]>>(
 ) -> Result<Option<D::Note>, OpenError> {
     const { suite_asserts::<K, D>() };
 
-    let Some(sealed) = envelope.slot(slot) else {
+    let (Some(sealed), Some(slot_epk)) = (envelope.slot(slot), envelope.slot_epk(slot))
+    else {
         return Ok(None);
     };
     // `seal_multi` refuses a context this long, so no slot opens under it.
     if context.len() > usize::from(u16::MAX) {
         return Ok(None);
     }
-    let Some(mut shared) = K::decap(recipient.secret_key(), envelope.epk()) else {
+    let epk = [envelope.epk(), slot_epk].concat();
+    let Some(mut shared) = K::decap(recipient.secret_key(), &epk) else {
         return Ok(None);
     };
 
@@ -357,7 +389,7 @@ pub fn open_slot<K: Kem, D: Domain, B: AsRef<[u8]>>(
         &[slot],
         D::DOMAIN_TAG.as_bytes(),
         context,
-        envelope.epk(),
+        &epk,
         recipient.pk_encoded(),
     ]);
     let derived = expand(SALT_SLOT, shared.as_ref(), &info);
@@ -383,7 +415,7 @@ pub fn open_slot<K: Kem, D: Domain, B: AsRef<[u8]>>(
         &[envelope.slots()],
         D::DOMAIN_TAG.as_bytes(),
         context,
-        envelope.epk(),
+        &envelope.all_epks(),
     ]);
     let derived = expand(SALT_PAYLOAD, &content_key, &info);
     content_key.zeroize();
@@ -412,18 +444,28 @@ pub fn dummy_multi<K: DeterministicKem>(
     if slots == 0 || slots > MAX_SLOTS || plaintext_len > MAX_CT_LEN - AEAD_TAG_LEN {
         return Err(SealError);
     }
-    let epk = K::encode_pk(&K::derive_pk(&K::generate_sk(rng)));
-    if epk.as_ref().len() != K::EPK_LEN {
-        return Err(SealError);
-    }
+    let count = usize::from(slots);
+    let mut epks = [0u8].repeat(K::SHARED_EPK_LEN + count * K::SLOT_EPK_LEN);
+    K::encap_multi(
+        &K::generate_sk(rng),
+        &[None; MAX_SLOTS as usize][..count],
+        &mut epks,
+        &mut [const { None }; MAX_SLOTS as usize][..count],
+    );
+    let (epk_shared, slot_epks) = epks.split_at(K::SHARED_EPK_LEN);
 
-    let body = usize::from(slots) * SLOT_LEN + COMMIT_LEN + plaintext_len + AEAD_TAG_LEN;
-    let mut bytes = Vec::with_capacity(HEADER_LEN + K::EPK_LEN + body);
-    bytes.extend_from_slice(&[VERSION, K::KEM_ID, slots]);
-    bytes.extend_from_slice(epk.as_ref());
-    let start = bytes.len();
-    bytes.resize(start + body, 0);
-    rng.fill_bytes(&mut bytes[start..]);
+    let mut bytes = [0u8].repeat(ct_start::<K>(slots) + plaintext_len + AEAD_TAG_LEN);
+    let (head, body) = bytes.split_at_mut(HEADER_LEN + K::SHARED_EPK_LEN);
+    head[..HEADER_LEN].copy_from_slice(&[VERSION, K::KEM_ID, slots]);
+    head[HEADER_LEN..].copy_from_slice(epk_shared);
+    let (slot_region, tail) = body.split_at_mut(count * (K::SLOT_EPK_LEN + SLOT_LEN));
+    let mut slot_epks = slot_epks.chunks(K::SLOT_EPK_LEN.max(1));
+    for slot in slot_region.chunks_mut(K::SLOT_EPK_LEN + SLOT_LEN) {
+        let (slot_epk, filler) = slot.split_at_mut(K::SLOT_EPK_LEN);
+        slot_epk.copy_from_slice(slot_epks.next().unwrap_or_default());
+        rng.fill_bytes(filler);
+    }
+    rng.fill_bytes(tail);
 
     MultiSealedNote::parse(bytes).map_err(|_| SealError)
 }

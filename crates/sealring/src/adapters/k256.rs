@@ -135,14 +135,17 @@ impl DeterministicKem for K256 {
         sk
     }
 
-    fn encap_multi<const N: usize>(
+    fn encap_multi(
         esk: &Self::SecretKey,
-        recipients: &[Option<&Self::PublicKey>; N],
-    ) -> (Self::EncodedPk, [Option<Self::SharedSecret>; N]) {
+        recipients: &[Option<&Self::PublicKey>],
+        epk: &mut [u8],
+        shared: &mut [Option<Self::SharedSecret>],
+    ) {
+        assert_eq!(shared.len(), recipients.len());
         let scalar = esk.to_nonzero_scalar();
         // Point 0 is the ephemeral public key and the rest are the shared
         // points, so one field inversion normalizes all of them.
-        let mut points = PointScratch(Vec::with_capacity(N + 1));
+        let mut points = PointScratch(Vec::with_capacity(recipients.len() + 1));
         points.0.push(ProjectivePoint::GENERATOR * scalar.as_ref());
         for pk in recipients.iter().flatten() {
             points
@@ -152,19 +155,17 @@ impl DeterministicKem for K256 {
         let affines =
             AffineScratch(ProjectivePoint::batch_normalize(points.0.as_slice()));
 
-        let mut epk = [0u8; K256_EPK_LEN];
         epk.copy_from_slice(affines.0[0].to_sec1_point(true).as_bytes());
         let mut shared_points = affines.0[1..].iter();
-        let shared = core::array::from_fn(|i| {
-            recipients[i].map(|_| {
+        for (recipient, secret) in recipients.iter().zip(shared) {
+            *secret = recipient.map(|_| {
                 shared_from(
                     shared_points
                         .next()
                         .expect("one shared point per present recipient"),
                 )
-            })
-        });
-        (epk, shared)
+            });
+        }
     }
 }
 

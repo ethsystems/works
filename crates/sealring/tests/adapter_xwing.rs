@@ -10,19 +10,28 @@ use rand_core::{
     TryRng,
 };
 use sealring::{
+    DeterministicKem,
     Kem,
+    MAX_SLOTS,
+    MultiSealedNote,
+    OpenError,
     Recipient,
+    SLOT_LEN,
     Scanner,
     XWing,
     adapters::xwing::{
         XWingPublicKey,
         XWingSecretKey,
     },
+    dummy_multi,
     open,
+    open_slot,
     seal,
+    seal_multi,
     test_util::{
         TestDomain,
         conformance_derive_pk_agrees,
+        conformance_encap_multi_agrees,
         conformance_garbage_fails,
         conformance_low_order_fails,
         conformance_roundtrip,
@@ -138,6 +147,8 @@ fn xwing_conformance_suite() {
     conformance_garbage_fails::<XWing>(&sk);
     conformance_roundtrip::<XWing>(&mut rng, &pk, &sk);
     conformance_derive_pk_agrees::<XWing>(&pk, &sk);
+    let readers = [XWing::generate_sk(&mut rng), XWing::generate_sk(&mut rng)];
+    conformance_encap_multi_agrees::<XWing>(&sk, [&readers[0], &readers[1]]);
 
     // A real ct_M, which would decapsulate fine, so `None` comes from the
     // low-order ct_X alone.
@@ -255,4 +266,96 @@ fn xwing_scanner_finds_its_note_among_foreign_ones() {
         .scan(&envelopes, aad)
         .collect();
     assert_eq!(found, vec![(6, Ok(vec![6]))]);
+}
+
+#[test]
+fn xwing_seal_multi_round_trips() {
+    const SLOTS: usize = MAX_SLOTS as usize;
+    let mut rng = ChaCha20Rng::seed_from_u64(88);
+    let esk = XWing::generate_sk(&mut rng);
+    let readers: [_; SLOTS] = core::array::from_fn(|slot| {
+        (slot % 4 != 3).then(|| Recipient::<XWing>::new(XWing::generate_sk(&mut rng)))
+    });
+    let stranger = Recipient::<XWing>::new(XWing::generate_sk(&mut rng));
+    let note = vec![1u8, 2, 3, 4, 5];
+    let (context, aad) = (b"xwing-zone", b"xwing-multi-aad");
+    let open = |reader, slot, envelope: &MultiSealedNote<XWing, Vec<u8>>| {
+        open_slot::<XWing, TestDomain, _>(reader, slot, envelope, context, aad)
+    };
+
+    let envelope = seal_multi::<XWing, TestDomain, SLOTS>(
+        &esk,
+        &[7u8; 32],
+        &[[0xF0u8; SLOT_LEN]; SLOTS],
+        &readers
+            .each_ref()
+            .map(|r| r.as_ref().map(Recipient::public_key)),
+        &note,
+        context,
+        aad,
+    )
+    .unwrap();
+    for slot in 0..MAX_SLOTS {
+        assert_eq!(open(&stranger, slot, &envelope), Ok(None));
+        for (own, reader) in (0u8..).zip(&readers) {
+            let Some(reader) = reader else { continue };
+            let expected = (slot == own).then(|| note.clone());
+            assert_eq!(open(reader, slot, &envelope), Ok(expected));
+        }
+    }
+
+    let bytes = envelope.as_bytes();
+    let stride = XWing::EPK_LEN + SLOT_LEN;
+    assert_eq!(bytes.len(), 3 + SLOTS * stride + 32 + note.len() + 16);
+    assert!(envelope.epk().is_empty());
+    assert_eq!(envelope.slot_epk(MAX_SLOTS), None);
+    let slot_epks: Vec<_> = (0..MAX_SLOTS)
+        .map(|slot| envelope.slot_epk(slot).unwrap())
+        .collect();
+    for (slot, slot_epk) in slot_epks.iter().enumerate() {
+        assert_eq!(slot_epk.len(), XWing::EPK_LEN);
+        assert!(!slot_epks[..slot].contains(slot_epk));
+    }
+    let esk_pk = XWing::derive_pk(&esk).to_bytes();
+    for part in esk_pk.chunks(PK_LEN - X25519_LEN) {
+        assert!(!bytes.windows(part.len()).any(|w| w == part));
+    }
+
+    let reader = readers[0].as_ref().unwrap();
+    let mut tampered = bytes.to_vec();
+    tampered[3 + stride] ^= 1;
+    let tampered = MultiSealedNote::parse(tampered).unwrap();
+    assert_eq!(open(reader, 0, &tampered), Err(OpenError::Aead));
+    let mut moved = bytes.to_vec();
+    moved.copy_within(3..3 + stride, 3 + stride);
+    let moved = MultiSealedNote::parse(moved).unwrap();
+    assert_eq!(open(reader, 1, &moved), Ok(None));
+
+    let pair = [reader, readers[1].as_ref().unwrap()];
+    let full = seal_multi::<XWing, TestDomain, 2>(
+        &esk,
+        &[7u8; 32],
+        &[[0xF0u8; SLOT_LEN]; 2],
+        &pair.map(|r| Some(r.public_key())),
+        &note,
+        context,
+        aad,
+    )
+    .unwrap();
+    for (own, reader) in (0u8..).zip(pair) {
+        for slot in 0..2 {
+            let expected = (slot == own).then(|| note.clone());
+            assert_eq!(open(reader, slot, &full), Ok(expected));
+        }
+    }
+
+    let dummy = dummy_multi::<XWing>(MAX_SLOTS, note.len(), &mut rng).unwrap();
+    assert_eq!(dummy.as_bytes().len(), bytes.len());
+    assert_eq!(dummy.as_bytes()[..3], bytes[..3]);
+    for slot in 0..MAX_SLOTS {
+        assert_eq!(open(reader, slot, &dummy), Ok(None));
+        let slot_epk = dummy.slot_epk(slot).unwrap();
+        assert!(slot_epk.iter().any(|&b| b != 0));
+        assert_eq!(slot_epk[XWing::EPK_LEN - 1] & 0x80, 0);
+    }
 }
