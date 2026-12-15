@@ -304,9 +304,11 @@ impl DeterministicKem for XWing {
     }
 
     /// Slot `i` is draft-11 `EncapsulateDerand` under `eseed_i`, which
-    /// HKDF-SHA256 derives from the seed of `esk` with info `lp(i)`. An
-    /// empty slot encapsulates to the public key of `esk`, so it carries a
-    /// real ciphertext; that public key itself must never reach the wire.
+    /// HKDF-SHA256 derives from the seed of `esk` with info `lp(i) lp(pk_i)`.
+    /// An empty slot encapsulates to the public key of `esk`, so it carries a
+    /// real ciphertext; that public key itself must never reach the wire, or a
+    /// break of ML-KEM ciphertext anonymity would let anyone test each slot
+    /// against it to find the empty ones.
     fn encap_multi(
         esk: &Self::SecretKey,
         recipients: &[Option<&Self::PublicKey>],
@@ -324,12 +326,17 @@ impl DeterministicKem for XWing {
             .zip(epk.chunks_exact_mut(XWING_EPK_LEN))
             .zip(shared);
         for (slot, ((recipient, ct), secret)) in (0..=u8::MAX).zip(slots) {
-            let mut eseed = Zeroizing::new(Eseed::default());
-            eseeds
-                .expand(&[0, 1, slot], eseed.as_flattened_mut())
-                .expect("an eseed is within the HKDF-SHA256 output bound");
             let to = recipient
                 .unwrap_or_else(|| own.get_or_insert_with(|| Self::derive_pk(esk)));
+            let pk = to.to_bytes();
+            let pk_len = u16::try_from(pk.len()).expect("a public key fits a u16 prefix");
+            let mut eseed = Zeroizing::new(Eseed::default());
+            eseeds
+                .expand_multi_info(
+                    &[&[0, 1, slot], &pk_len.to_be_bytes(), &pk],
+                    eseed.as_flattened_mut(),
+                )
+                .expect("an eseed is within the HKDF-SHA256 output bound");
             let (slot_ct, slot_secret) = encap_derand(to, &eseed, recipient.is_some());
             ct.copy_from_slice(&slot_ct);
             *secret = slot_secret;

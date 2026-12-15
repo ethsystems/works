@@ -180,18 +180,19 @@ pub fn conformance_derive_pk_agrees<K: Kem>(pk: &K::PublicKey, sk: &K::SecretKey
 /// Asserts that [`DeterministicKem::encap_multi`] gives the encoded public
 /// key of `esk`, no secret for an empty slot, and for each reader the secret
 /// that reader's own [`Kem::decap`] recovers from that key. A KEM with a
-/// per-slot epk part must give the same, real epk bytes on every call instead.
+/// per-slot epk part must give the same, real epk bytes on every call instead,
+/// and distinct ones to the same reader in two slots.
 pub fn conformance_encap_multi_agrees<K: DeterministicKem>(
     esk: &K::SecretKey,
     readers: [&K::SecretKey; 2],
 ) {
     let pks = readers.map(K::derive_pk);
-    let recipients = [Some(&pks[0]), None, Some(&pks[1])];
-    let mut epk = vec![0u8; K::SHARED_EPK_LEN + 3 * K::SLOT_EPK_LEN];
-    let mut shared = [const { None }; 3];
+    let recipients = [Some(&pks[0]), None, Some(&pks[1]), Some(&pks[0])];
+    let mut epk = vec![0u8; K::SHARED_EPK_LEN + 4 * K::SLOT_EPK_LEN];
+    let mut shared = [const { None }; 4];
     K::encap_multi(esk, &recipients, &mut epk, &mut shared);
     let mut again = vec![0u8; epk.len()];
-    K::encap_multi(esk, &recipients, &mut again, &mut [const { None }; 3]);
+    K::encap_multi(esk, &recipients, &mut again, &mut [const { None }; 4]);
     assert_eq!(epk, again, "encap_multi must be deterministic");
     if K::SLOT_EPK_LEN == 0 {
         assert_eq!(
@@ -207,7 +208,11 @@ pub fn conformance_encap_multi_agrees<K: DeterministicKem>(
     let (epk_shared, slot_epks) = epk.split_at(K::SHARED_EPK_LEN);
     let slot_epk = |slot| &slot_epks[slot * K::SLOT_EPK_LEN..][..K::SLOT_EPK_LEN];
     assert!(K::SLOT_EPK_LEN == 0 || slot_epk(1).iter().any(|&b| b != 0));
-    for (slot, sk) in [(0, readers[0]), (2, readers[1])] {
+    assert!(
+        K::SLOT_EPK_LEN == 0 || slot_epk(0) != slot_epk(3),
+        "each slot must draw its own ephemeral randomness"
+    );
+    for (slot, sk) in [(0, readers[0]), (2, readers[1]), (3, readers[0])] {
         let expected = K::decap(sk, &[epk_shared, slot_epk(slot)].concat())
             .expect("a reader must decap the epk");
         let secret = shared[slot]

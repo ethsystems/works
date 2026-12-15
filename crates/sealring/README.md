@@ -67,7 +67,7 @@ Batching alone is worth about 12% on k256 and nothing on x25519 or xwing, which 
 
 ## Suite v2: several readers
 
-`seal_multi` seals one note to `N` reader slots (`1..=16`); `open_slot` opens one. The caller supplies `esk`, the content key, and the empty-slot filler. v2 needs `DeterministicKem`, which `K256`, `XWing`, and `MockKem` implement.
+`seal_multi` seals one note to `N` reader slots (`1..=16`); `open_slot` opens one. The caller supplies `esk`, the content key, and the empty-slot filler. v2 needs `DeterministicKem`, which `K256`, `XWing`, and `MockKem` implement. A v2 note is post-quantum only with `XWing`, whose slots add 1,120 bytes each. A v2 X-Wing slot derives `m` from `esk`, so it is not a FIPS 203 `Encaps`, though any draft-11 reader opens it; use v1 where FIPS 203 conformance is required.
 
 ```text
 [ 0x02 | kem_id | N | epk_shared | (epk_i | slot_i) x N | payload_commit | ct ]
@@ -76,7 +76,7 @@ slot   info: lp(2) lp(kem_id) lp(N) lp(i) lp(tag) lp(context) lp(epk_shared | ep
 payload info: lp(2) lp(kem_id) lp(N) lp(tag) lp(context) lp(epk_shared | epk_0 | .. | epk_{N-1}), salt "sealring/v2/payload", IKM content_key
 k256:  epk_shared = pk(esk) (33 bytes); epk_i is empty
 xwing: epk_shared is empty; epk_i = EncapsulateDerand(pk_i, eseed_i) (1120 bytes); an empty slot uses pk(esk) for pk_i
-       eseed_i = HKDF-SHA256(salt "sealring/v2/eseed", IKM seed(esk), info lp(i)) (64 bytes)
+       eseed_i = HKDF-SHA256(salt "sealring/v2/eseed", IKM seed(esk), info lp(i) lp(pk_i)) (64 bytes)
 ```
 
 Vectors: `tests/golden/v2_*.hex`.

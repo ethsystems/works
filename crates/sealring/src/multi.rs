@@ -143,7 +143,7 @@ impl<K: Kem, B: AsRef<[u8]>> MultiSealedNote<K, B> {
     }
 
     /// The epk bytes every slot shares.
-    pub fn epk(&self) -> &[u8] {
+    pub fn shared_epk(&self) -> &[u8] {
         &self.bytes.as_ref()[HEADER_LEN..HEADER_LEN + K::SHARED_EPK_LEN]
     }
 
@@ -167,7 +167,7 @@ impl<K: Kem, B: AsRef<[u8]>> MultiSealedNote<K, B> {
 
     /// `epk_shared | epk_0 | .. | epk_{slots-1}`.
     fn all_epks(&self) -> Vec<u8> {
-        let mut epks = self.epk().to_vec();
+        let mut epks = self.shared_epk().to_vec();
         for part in (0..self.slots()).filter_map(|index| self.slot_epk(index)) {
             epks.extend_from_slice(part);
         }
@@ -241,8 +241,8 @@ fn payload_hash(payload_commit: &[u8], ct: &[u8]) -> [u8; 32] {
 /// confidentiality, and non-random filler marks the empty slots.
 ///
 /// Slot `i` binds its position, the slot count, the domain tag, `context`,
-/// the ephemeral key, and reader `i`'s public key, so a slot moved to another
-/// position or opened under another context does not open.
+/// `epk_shared | epk_i`, and reader `i`'s public key, so a slot moved to
+/// another position or opened under another context does not open.
 ///
 /// The payload commit makes the content key committing: a sender cannot hand
 /// two readers different content keys that both open the payload. Each slot
@@ -377,7 +377,7 @@ pub fn open_slot<K: Kem, D: Domain, B: AsRef<[u8]>>(
     if context.len() > usize::from(u16::MAX) {
         return Ok(None);
     }
-    let epk = [envelope.epk(), slot_epk].concat();
+    let epk = [envelope.shared_epk(), slot_epk].concat();
     let Some(mut shared) = K::decap(recipient.secret_key(), &epk) else {
         return Ok(None);
     };
@@ -429,9 +429,9 @@ pub fn open_slot<K: Kem, D: Domain, B: AsRef<[u8]>>(
 /// Builds a padding envelope with `slots` slots and room for a
 /// `plaintext_len`-byte note.
 ///
-/// It has the header and length of a real envelope, a fresh valid ephemeral
-/// key, and random bytes in place of the slots, the payload commit, and the
-/// ciphertext, so it
+/// It has the header and length of a real envelope, fresh valid epk bytes
+/// (for X-Wing, one real ciphertext per slot, to a throwaway key), and random
+/// bytes in place of the slots, the payload commit, and the ciphertext, so it
 /// cannot be told apart from one, and no slot opens.
 ///
 /// Returns `Err(SealError)` when `slots` is outside `1..=MAX_SLOTS` or the
@@ -606,7 +606,7 @@ mod tests {
             &[3],
             TestDomain::DOMAIN_TAG.as_bytes(),
             CONTEXT,
-            f.envelope.epk(),
+            f.envelope.shared_epk(),
         ]);
         let payload = expand(SALT_PAYLOAD, &[7u8; 32], &info);
         let ct = encrypt_note::<TestDomain>(&payload, &vec![4, 5, 6], AAD).unwrap();

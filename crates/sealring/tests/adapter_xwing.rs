@@ -307,14 +307,19 @@ fn xwing_seal_multi_round_trips() {
     let bytes = envelope.as_bytes();
     let stride = XWing::EPK_LEN + SLOT_LEN;
     assert_eq!(bytes.len(), 3 + SLOTS * stride + 32 + note.len() + 16);
-    assert!(envelope.epk().is_empty());
+    assert!(envelope.shared_epk().is_empty());
     assert_eq!(envelope.slot_epk(MAX_SLOTS), None);
     let slot_epks: Vec<_> = (0..MAX_SLOTS)
         .map(|slot| envelope.slot_epk(slot).unwrap())
         .collect();
     for (slot, slot_epk) in slot_epks.iter().enumerate() {
         assert_eq!(slot_epk.len(), XWing::EPK_LEN);
-        assert!(!slot_epks[..slot].contains(slot_epk));
+        let ct_m = XWing::EPK_LEN - X25519_LEN;
+        assert!(
+            slot_epks[..slot]
+                .iter()
+                .all(|e| e[..ct_m] != slot_epk[..ct_m])
+        );
     }
     let esk_pk = XWing::derive_pk(&esk).to_bytes();
     for part in esk_pk.chunks(PK_LEN - X25519_LEN) {
@@ -322,10 +327,15 @@ fn xwing_seal_multi_round_trips() {
     }
 
     let reader = readers[0].as_ref().unwrap();
-    let mut tampered = bytes.to_vec();
-    tampered[3 + stride] ^= 1;
-    let tampered = MultiSealedNote::parse(tampered).unwrap();
-    assert_eq!(open(reader, 0, &tampered), Err(OpenError::Aead));
+    let flip = |at: usize| {
+        let mut tampered = bytes.to_vec();
+        tampered[at] ^= 1;
+        MultiSealedNote::parse(tampered).unwrap()
+    };
+    assert_eq!(open(reader, 0, &flip(3 + stride)), Err(OpenError::Aead));
+    // A flip in its own ct_M or ct_X makes the slot "not mine".
+    assert_eq!(open(reader, 0, &flip(3)), Ok(None));
+    assert_eq!(open(reader, 0, &flip(3 + XWing::EPK_LEN - 1)), Ok(None));
     let mut moved = bytes.to_vec();
     moved.copy_within(3..3 + stride, 3 + stride);
     let moved = MultiSealedNote::parse(moved).unwrap();
