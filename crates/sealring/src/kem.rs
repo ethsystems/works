@@ -28,6 +28,12 @@ pub trait Kem {
     /// Byte length of `Epk`.
     const EPK_LEN: usize;
 
+    /// Leading bytes of `Epk` that every slot of a suite v2 envelope shares.
+    const SHARED_EPK_LEN: usize = Self::EPK_LEN;
+
+    /// Trailing bytes of `Epk` that a suite v2 envelope carries per slot.
+    const SLOT_EPK_LEN: usize = 0;
+
     /// Byte length of `EncodedPk`.
     const ENCODED_PK_LEN: usize;
 
@@ -70,7 +76,7 @@ pub trait Kem {
     }
 }
 
-/// A [`Kem`] whose encapsulation is a Diffie-Hellman exchange under an
+/// A [`Kem`] whose encapsulation is a pure function of the recipient and an
 /// ephemeral secret key the caller holds.
 ///
 /// One ephemeral key then serves several recipients, and anyone who holds it
@@ -81,22 +87,36 @@ pub trait DeterministicKem: Kem {
     /// Draws a secret key from `rng`.
     fn generate_sk(rng: &mut impl CryptoRng) -> Self::SecretKey;
 
-    /// Returns the encoded public key of `esk` and the shared secret of
-    /// `esk` with each `Some` recipient. A `None` recipient gives `None`, and
+    /// Writes `epk_shared | epk_0 | .. | epk_{n-1}` to `epk`, and to `shared`
+    /// the secret of each `Some` recipient. A `None` recipient gives `None`, and
     /// a `Some` recipient gives `None` when the exchange fails.
     ///
     /// The default runs [`decap`](Kem::decap) against each encoded recipient
     /// key; adapters that can batch field inversions override this. An
     /// adapter proves its override with `conformance_encap_multi_agrees` from
     /// the `test-helpers` suite.
-    fn encap_multi<const N: usize>(
+    ///
+    /// # Panics
+    ///
+    /// When `epk` is not `SHARED_EPK_LEN + recipients.len() * SLOT_EPK_LEN`
+    /// bytes long, or `shared.len() != recipients.len()`.
+    fn encap_multi(
         esk: &Self::SecretKey,
-        recipients: &[Option<&Self::PublicKey>; N],
-    ) -> (Self::EncodedPk, [Option<Self::SharedSecret>; N]) {
-        let epk = Self::encode_pk(&Self::derive_pk(esk));
-        let shared = core::array::from_fn(|i| {
-            recipients[i].and_then(|pk| Self::decap(esk, Self::encode_pk(pk).as_ref()))
-        });
-        (epk, shared)
+        recipients: &[Option<&Self::PublicKey>],
+        epk: &mut [u8],
+        shared: &mut [Option<Self::SharedSecret>],
+    ) {
+        const {
+            assert!(
+                Self::SLOT_EPK_LEN == 0 && Self::ENCODED_PK_LEN == Self::EPK_LEN,
+                "a kem with a per-slot epk part must override encap_multi"
+            );
+        };
+        assert_eq!(shared.len(), recipients.len());
+        epk.copy_from_slice(Self::encode_pk(&Self::derive_pk(esk)).as_ref());
+        for (recipient, secret) in recipients.iter().zip(shared) {
+            *secret =
+                recipient.and_then(|pk| Self::decap(esk, Self::encode_pk(pk).as_ref()));
+        }
     }
 }
